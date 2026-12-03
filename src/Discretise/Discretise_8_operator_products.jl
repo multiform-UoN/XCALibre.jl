@@ -52,10 +52,16 @@ Add the matrix and source of the product `t` acting on a field with conditions `
 `rowptr` addresses the rows (a `BlockRowptr` for a block of a monolithic matrix).
 """
 function add_product!(t::OperatorProduct, BCs, A, b, rowptr, config; time=nothing)
-    (; backend, workgroup) = config.hardware
     inner, outer = assemble_factors!(t, BCs, config, time)
+    combine_product!(_term_phi(t).mesh, t, inner, outer, A, b, rowptr, config)
+end
+
+# the product of the assembled factors into the rows of A and b; distributed meshes extend this, as an
+# owned row needs factor rows two layers out, beyond the ghost cells
+function combine_product!(mesh, t, inner, outer, A, b, rowptr, config)
+    (; backend, workgroup) = config.hardware
     Ai, Ao = _A(inner), _A(outer)
-    cells = _term_phi(t).mesh.cells
+    cells = mesh.cells
     kernel! = _sized(_add_product!, backend, workgroup, length(cells))
     kernel!(rowptr, _colval(A), _nzval(A), b, cells,
         _rowptr(Ao), _colval(Ao), _nzval(Ao), _b(outer), _rowptr(Ai), _colval(Ai), _nzval(Ai), _b(inner))
@@ -82,8 +88,11 @@ end
 end
 
 # products of a scalar equation, after its cell kernel
+scalar_products_supported(mesh) = true
 add_products!(terms, eqn, config, time) = foreach(terms) do t
     t isa OperatorProduct || return
+    scalar_products_supported(get_phi(eqn).mesh) || throw(ArgumentError(
+        "operator products on a distributed mesh: solve the equation as a MonolithicSystem"))
     A = _A(eqn)
     add_product!(t, get_bcs(eqn), A, _b(eqn), BlockRowptr(_rowptr(A), 1, 1, 1), config; time)
 end

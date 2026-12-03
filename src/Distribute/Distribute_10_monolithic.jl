@@ -8,6 +8,9 @@ import XCALibre.Solve: BlockJacobi, SchurSplit, MonolithicEquation
 # implemented in XCALibreMonolithicPETScExt
 function preconditioned_residual_test! end
 function set_schur! end
+function product_matrix! end
+function product_mul! end
+function set_operator! end
 
 Solve._local_cell(dm::DistributedMesh, cellID) = _ref_local(dm, cellID)
 
@@ -45,12 +48,14 @@ end
 
 function Solve.monolithic_solve!(x, s::MonolithicPETSc, eqn::MonolithicEquation, sys, setup, config)
     passemble!(s.solver, _nzval(eqn.A), eqn.b)
+    products = _product_matrices(sys)
+    isempty(products) || set_operator!(s.solver, products) # the KSP solves with A + the products
     isnothing(s.schur) || _update_schur!(s, setup.preconditioner, eqn, sys)
     unconverged = s.solver.nwarn[] # counts the solves PETSc reports as diverged, on every rank
     psolve!(s.solver, x)
     solved = s.solver.nwarn[] == unconverged
     r = similar(x)
-    mul!(r, eqn.A, _each_field!(sync!, x, sys, config))
+    Solve.monolithic_mul!(r, eqn.A, sys, _each_field!(sync!, x, sys, config))
     r .-= eqn.b
     return (; solved, iterations=piterations(s.solver), residual=Solve._owned_norm(r, sys))
 end
@@ -73,7 +78,31 @@ function _accumulate!(phi, dm, config)
     halo_exchange_adjoint!(phi, getfield(dm, :halos).w1, backend, workgroup)
     sync!(phi, dm, config)
 end
-Solve._sum_over_ranks!(x, sys, dm::DistributedMesh, config) = _each_field!(_accumulate!, x, sys, config)
+Solve._sum_over_ranks!(x, sys, dm::DistributedMesh, config) = isempty(_product_terms(sys)) ?
+    _each_field!(_accumulate!, x, sys, config) :
+    throw(ArgumentError("equilibrate: not available for operator products on a distributed mesh"))
+
+# NEW SECTION: operator products
+
+# An owned row of A_outer V⁻¹ A_inner needs rows of A_inner two layers out, beyond the ghost cells. PETSc
+# multiplies the owned rows of the two factors and keeps the product (in the rows and columns of its block
+# of the monolithic matrix) in the term's cache; its source goes into the owned rows of b.
+Discretise.scalar_products_supported(::DistributedMesh) = false
+
+function Discretise.combine_product!(dm::DistributedMesh, t, inner, outer, A, b, rowptr, config)
+    t.cache.matrix = product_matrix!(t.cache.matrix, dm, inner, outer, b, rowptr.n_vars, rowptr.i, rowptr.j)
+    return nothing
+end
+
+_product_terms(sys) = [t for eqn in sys.equations for t in eqn.model.terms if t isa OperatorProduct]
+_product_matrices(sys) = [t.cache.matrix for t in _product_terms(sys) if !isnothing(t.cache.matrix)]
+
+function Solve.add_global_products!(dm::DistributedMesh, r, sys, x)
+    products = _product_matrices(sys)
+    isempty(products) || product_mul!(r, products, x, sys.n_vars*getfield(dm, :partition).n_owned,
+        getfield(dm, :comm))
+    return r
+end
 
 # NEW SECTION: fieldsplit options
 
@@ -110,13 +139,15 @@ function _split_solver(amg::AMG, prefix, solver)
     _split_ksp(prefix) * "-$(prefix)pc_type gamg " * join(("-$prefix$k $v" for (k, v) in pairs(options)), " ")
 end
 
-# fields with a zero on the diagonal of their block, on any rank
+# fields with a zero on the diagonal of their block, on any rank; a product on the field itself fills it
 function _zero_diagonals(eqn, sys)
     mesh = sys.phi_list[1].mesh
     d = diag(Solve.get_sparse_matrix(eqn.A))
     n = sys.n_vars*n_owned_cells(mesh)
     zeros = [count(iszero, view(d, i:sys.n_vars:n)) for i in 1:sys.n_vars]
-    return global_sum(zeros, mesh) .> 0
+    self_product(i) = any(t -> t isa OperatorProduct && sys.field_to_idx[objectid(_term_phi(t).values)] == i,
+        sys.equations[i].model.terms)
+    return (global_sum(zeros, mesh) .> 0) .& .!map(self_product, 1:sys.n_vars)
 end
 
 # NEW SECTION: Schur complement

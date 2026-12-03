@@ -138,8 +138,9 @@ mutable struct ProductCache
     inner::Any  # factor equations, built at the first assembly
     outer::Any
     BCs::Any    # conditions of φ the inner factor was built with
+    matrix::Any # on a distributed mesh: the assembled product, kept by PETSc outside the local matrix
 end
-ProductCache() = ProductCache(nothing, nothing, nothing)
+ProductCache() = ProductCache(nothing, nothing, nothing, nothing)
 
 """
     outer * inner
@@ -160,7 +161,8 @@ supported plate is `Biharmonic{Linear}(κ) → BCs.w` with `Dirichlet` 0 on both
 the intermediate field has zero normal flux. Conditions that constrain ∂ₙφ (clamped walls) do not fit
 this form; solve those as a coupled pair.
 
-Serial and device (KernelAbstractions) assembly; scalar equations and `MonolithicSystem`s.
+Serial and device (KernelAbstractions) assembly in scalar equations and `MonolithicSystem`s; on a
+distributed mesh in `MonolithicSystem`s only, where PETSc multiplies the factors (`MatMatMult`).
 """
 struct OperatorProduct{O,I,B,C} <: AbstractOperator
     outer::O

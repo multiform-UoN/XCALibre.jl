@@ -114,7 +114,7 @@ function newton_solve!(
         _foreach_reference(reference) do field, value, cellID
             apply_monolithic_reference!(eqn.A, eqn.b, sys, field, value, cellID)
         end
-        mul!(r, eqn.A, extract_global_vector(sys))
+        monolithic_mul!(r, eqn.A, sys, extract_global_vector(sys))
         r .-= eqn.b
         return _owned_norm(r, sys)
     end

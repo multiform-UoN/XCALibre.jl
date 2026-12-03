@@ -84,6 +84,10 @@ function assemble_monolithic_system(sys::MonolithicSystem, bcs_list, config; tim
     return eqn.A, eqn.b
 end
 
+# r = A x, with the operator products a distributed mesh keeps outside A
+monolithic_mul!(r, A, sys, x) = (mul!(r, A, x); add_global_products!(sys.phi_list[1].mesh, r, sys, x))
+add_global_products!(mesh, r, sys, x) = r
+
 # NEW SECTION: fields and reference rows
 
 function extract_global_vector(sys::MonolithicSystem)

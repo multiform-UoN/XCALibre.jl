@@ -3,7 +3,7 @@ module XCALibreMonolithicPETScExt
 # PETSc calls of the monolithic solves on distributed meshes (Distribute_10_monolithic.jl)
 using XCALibre, PETSc, MPI
 using PETSc: LibPETSc
-import XCALibre.Distribute: preconditioned_residual_test!, set_schur!
+import XCALibre.Distribute: preconditioned_residual_test!, set_schur!, product_matrix!, product_mul!, set_operator!
 
 _sym(petsclib, f) = Base.Libc.Libdl.dlsym(Base.Libc.Libdl.dlopen(petsclib.petsc_library), f)
 _ok(err, f) = err == 0 || error("PETSc: $f failed")
@@ -69,6 +69,105 @@ function _matmult(petsclib, B, C)
         ccall(f, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Cint, Cfloat, Ptr{Ptr{Cvoid}}), B.ptr, C.ptr, 0, 2f0, P)
     _ok(err, :MatMatMult) # 0 = MAT_INITIAL_MATRIX, 2 = fill estimate
     return LibPETSc.PetscMat(P[], petsclib)
+end
+
+# NEW SECTION: operator products
+
+# the PETSc library of the monolithic solves (that of PETScSolver for these sizes), initialised if no solve
+# has run yet: Newton assembles before it builds its solver
+function _product_lib(TF)
+    petsclib = first(filter(l -> l.PetscScalar == TF, PETSc.petsclibs))
+    PETSc.initialize(petsclib) # once per process; later calls return
+    return petsclib
+end
+
+# owned rows of a local CSR matrix as a PETSc matrix: rows and columns numbered as the cells, times `nv`
+# plus the field (`nv` = 1: the cells), given `l2g` of the cells
+function _owned_matrix(petsclib, comm, rowptr, colval, nzval, l2g, n, N; nv=1, i=1, j=1)
+    PI, TF = petsclib.PetscInt, petsclib.PetscScalar
+    ptr = zeros(PI, nv*n + 1)
+    cols, vals = PI[], TF[]
+    for c in 1:n, f in 1:nv
+        if f == i
+            for k in rowptr[c]:(rowptr[c + 1] - 1)
+                push!(cols, PI(nv*(l2g[colval[k]] - 1) + j - 1))
+                push!(vals, TF(nzval[k]))
+            end
+        end
+        ptr[nv*(c - 1) + f + 1] = length(cols)
+    end
+    LibPETSc.MatCreateMPIAIJWithArrays(petsclib, comm, PI(nv*n), PI(nv*n), PI(nv*N), PI(nv*N), ptr, cols, vals)
+end
+
+_host_csr(A) = Array(XCALibre._rowptr(A)), Array(XCALibre._colval(A)), Array(XCALibre._nzval(A))
+
+# A_outer V⁻¹ A_inner of the owned rows, in block (i, j) of a monolithic matrix with nv fields; adds
+# A_outer V⁻¹ b_inner + b_outer to the owned rows of b and frees the matrix of the previous assembly
+function product_matrix!(old, dm, inner, outer, b, nv, i, j)
+    p = getfield(dm, :partition)
+    comm = getfield(dm, :comm)
+    n = p.n_owned
+    N = MPI.Allreduce(n, +, comm)
+    TF = eltype(b)
+    petsclib = _product_lib(TF)
+    isnothing(old) || LibPETSc.MatDestroy(petsclib, old)
+    l2g = Array(p.local_to_global)
+    Ao = _owned_matrix(petsclib, comm, _host_csr(XCALibre._A(outer))..., l2g, n, N)
+    Ai = _owned_matrix(petsclib, comm, _host_csr(XCALibre._A(inner))..., l2g, n, N)
+    vinv = _vec(petsclib, comm, inv.(Array(dm.cell_volume)[1:n]))
+    LibPETSc.MatDiagonalScale(petsclib, Ao, C_NULL, vinv)
+    P = _matmult(petsclib, Ao, Ai)
+    # source of the owned cells
+    b_in = _vec(petsclib, comm, Array(XCALibre._b(inner))[1:n])
+    b_p = _vec(petsclib, comm, Array(XCALibre._b(outer))[1:n])
+    LibPETSc.MatMultAdd(petsclib, Ao, b_in, b_p, b_p)
+    array = LibPETSc.VecGetArray(petsclib, b_p)
+    rows = (0:(n - 1)) .* nv .+ i
+    b[rows] .+= array[1:n]
+    LibPETSc.VecRestoreArray(petsclib, b_p, array)
+    foreach(v -> LibPETSc.VecDestroy(petsclib, v), (vinv, b_in, b_p))
+    foreach(M -> LibPETSc.MatDestroy(petsclib, M), (Ao, Ai))
+    nv == 1 && return P
+    # rows and columns of the block
+    PI = petsclib.PetscInt
+    start = first(LibPETSc.MatGetOwnershipRange(petsclib, P))
+    ptr, cols, vals = PI[1], PI[], TF[]
+    for c in 1:n
+        ncols, cs, vs = LibPETSc.MatGetRow(petsclib, P, PI(start + c - 1))
+        append!(cols, cs .+ 1) # one-based cell ids, as the local CSR
+        append!(vals, vs)
+        LibPETSc.MatRestoreRow(petsclib, P, PI(start + c - 1), ncols, cs, vs)
+        push!(ptr, length(cols) + 1)
+    end
+    LibPETSc.MatDestroy(petsclib, P)
+    return _owned_matrix(petsclib, comm, ptr, cols, vals, 1:N, n, N; nv, i, j)
+end
+
+# r[owned] += Σ P x[owned]
+function product_mul!(r, mats, x, n, comm)
+    petsclib = _product_lib(eltype(r))
+    xv = _vec(petsclib, comm, Array(x)[1:n])
+    y = _vec(petsclib, comm, zeros(eltype(r), n))
+    for P in mats
+        LibPETSc.MatMultAdd(petsclib, P, xv, y, y)
+    end
+    array = LibPETSc.VecGetArray(petsclib, y)
+    r[1:n] .+= array[1:n]
+    LibPETSc.VecRestoreArray(petsclib, y, array)
+    foreach(v -> LibPETSc.VecDestroy(petsclib, v), (xv, y))
+    return r
+end
+
+# the KSP's operator and preconditioning matrix become A + Σ P; A keeps its pattern for the next assembly
+function set_operator!(s, mats)
+    (; petsclib) = s
+    M = LibPETSc.MatDuplicate(petsclib, s.A, LibPETSc.MAT_COPY_VALUES)
+    for P in mats
+        LibPETSc.MatAXPY(petsclib, M, one(petsclib.PetscScalar), P, LibPETSc.DIFFERENT_NONZERO_PATTERN)
+    end
+    LibPETSc.KSPSetOperators(petsclib, s.ksp, M, M)
+    LibPETSc.MatDestroy(petsclib, M) # the KSP holds a reference
+    return s
 end
 
 end # module
