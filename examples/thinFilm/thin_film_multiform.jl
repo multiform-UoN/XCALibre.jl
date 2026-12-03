@@ -114,8 +114,8 @@ for t_step in 1:n_steps
     ) → BCs.b) → solvers.b
 
     b_eqn = L_b(b)
-    @reset b_eqn.preconditioner = set_preconditioner(solvers.b.preconditioner, b_eqn)
-    @reset b_eqn.solver = XCALibre._workspace(solvers.b.solver, XCALibre._b(b_eqn))
+    @reset b_eqn.preconditioner = set_preconditioner(solvers.b, b_eqn)
+    @reset b_eqn.solver = XCALibre._workspace(solvers.b, b_eqn)
 
     solve_equation!(b_eqn, config)
 
@@ -158,8 +158,8 @@ for t_step in 1:n_steps
         L = pde_h → BCs.h
         h_eqn = L(h)
         @reset h_eqn.setup = solvers.h
-        @reset h_eqn.preconditioner = set_preconditioner(solvers.h.preconditioner, h_eqn)
-        @reset h_eqn.solver = XCALibre._workspace(solvers.h.solver, XCALibre._b(h_eqn))
+        @reset h_eqn.preconditioner = set_preconditioner(solvers.h, h_eqn)
+        @reset h_eqn.solver = XCALibre._workspace(solvers.h, h_eqn)
 
         res_h = solve_equation!(h_eqn, config)
 

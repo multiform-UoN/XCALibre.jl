@@ -84,8 +84,8 @@ L_u = ((
 ) → BCs.u) → solvers.u
 
 u_eqn = L_u(u)
-@reset u_eqn.preconditioner = set_preconditioner(solvers.u.preconditioner, u_eqn)
-@reset u_eqn.solver = XCALibre._workspace(solvers.u.solver, XCALibre._b(u_eqn))
+@reset u_eqn.preconditioner = set_preconditioner(solvers.u, u_eqn)
+@reset u_eqn.solver = XCALibre._workspace(solvers.u, u_eqn)
 
 # ── Solve ─────────────────────────────────────────────────────────────────────
 @info "Solving 1-field linear elastic equation..."

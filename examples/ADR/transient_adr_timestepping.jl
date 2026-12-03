@@ -148,9 +148,8 @@ L_impl = L + Time{Euler}(ConstantScalar(1.0))  # spatial + time, BCs/setup inher
 C_imp_eqn = L_impl(C_imp)
 
 # Initialise solver workspace once (avoids re-allocation every step)
-@reset C_imp_eqn.preconditioner = set_preconditioner(
-    solvers_cfg.C.preconditioner, C_imp_eqn)
-@reset C_imp_eqn.solver = _workspace(solvers_cfg.C.solver, XCALibre._b(C_imp_eqn))
+@reset C_imp_eqn.preconditioner = set_preconditioner(solvers_cfg.C, C_imp_eqn)
+@reset C_imp_eqn.solver = _workspace(solvers_cfg.C, C_imp_eqn)
 
 @info "Implicit Euler time loop..."
 for step in 1:n_steps
@@ -195,9 +194,8 @@ L_cn = L_half + Time{Euler}(ConstantScalar(1.0))
 C_cn_eqn = L_cn(C_cn)
 
 # Initialise solver workspace
-@reset C_cn_eqn.preconditioner = set_preconditioner(
-    solvers_cfg.C.preconditioner, C_cn_eqn)
-@reset C_cn_eqn.solver = _workspace(solvers_cfg.C.solver, XCALibre._b(C_cn_eqn))
+@reset C_cn_eqn.preconditioner = set_preconditioner(solvers_cfg.C, C_cn_eqn)
+@reset C_cn_eqn.solver = _workspace(solvers_cfg.C, C_cn_eqn)
 
 # Pre-built half-spatial equation for evaluating r^n each step
 C_cn_half_eqn = L_half(C_cn)

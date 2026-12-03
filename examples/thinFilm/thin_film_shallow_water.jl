@@ -50,8 +50,8 @@ for step in 1:10
     h_eqn = L(h)
 
     @reset h_eqn.setup = solvers.h
-    @reset h_eqn.preconditioner = set_preconditioner(solvers.h.preconditioner, h_eqn)
-    @reset h_eqn.solver = XCALibre._workspace(solvers.h.solver, XCALibre._b(h_eqn))
+    @reset h_eqn.preconditioner = set_preconditioner(solvers.h, h_eqn)
+    @reset h_eqn.solver = XCALibre._workspace(solvers.h, h_eqn)
 
     res = solve_equation!(h_eqn, config)
     @printf("Step %d: Res = %.2e, Mean h = %.4f\n", step, res, mean(h.values))

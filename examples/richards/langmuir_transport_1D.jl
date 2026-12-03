@@ -49,8 +49,8 @@ z = [cell.centre[3] for cell in mesh.cells]
 order = sortperm(z)
 
 prepare(eqn, s) = begin
-    @reset eqn.preconditioner = set_preconditioner(s.preconditioner, eqn)
-    @reset eqn.solver = _workspace(s.solver, XCALibre._b(eqn))
+    @reset eqn.preconditioner = set_preconditioner(s, eqn)
+    @reset eqn.solver = _workspace(s, eqn)
 end
 
 # ── flow: one Newton solve of the steady problem (large Δt) from a perturbed guess

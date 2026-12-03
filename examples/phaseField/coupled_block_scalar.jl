@@ -63,11 +63,11 @@ C1_eqn = L_C1(C1)
 C2_eqn = L_C2(C2)
 
 # Initialise Solvers (Pre-allocation)
-@reset C1_eqn.preconditioner = set_preconditioner(solvers.C.preconditioner, C1_eqn)
-@reset C1_eqn.solver = XCALibre._workspace(solvers.C.solver, XCALibre._b(C1_eqn))
+@reset C1_eqn.preconditioner = set_preconditioner(solvers.C, C1_eqn)
+@reset C1_eqn.solver = XCALibre._workspace(solvers.C, C1_eqn)
 
-@reset C2_eqn.preconditioner = set_preconditioner(solvers.C.preconditioner, C2_eqn)
-@reset C2_eqn.solver = XCALibre._workspace(solvers.C.solver, XCALibre._b(C2_eqn))
+@reset C2_eqn.preconditioner = set_preconditioner(solvers.C, C2_eqn)
+@reset C2_eqn.solver = XCALibre._workspace(solvers.C, C2_eqn)
 
 @info "Solving Coupled Scalar System (Segregated outer iterations)..."
 for step in 1:10

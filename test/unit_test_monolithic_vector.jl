@@ -1,6 +1,8 @@
 using XCALibre
 using Test
 using LinearAlgebra
+using SparseArrays
+using SparseMatricesCSR
 using Accessors
 
 @testset "Monolithic Vector-Scalar System" begin
@@ -116,4 +118,53 @@ end
     p_result = newton_solve!(p_sys, p_config; reference=(p, 0.0, 1), tol=1e-10)
     @test p_result.converged
     @test maximum(abs, p.values) <= 1e-9
+end
+
+@testset "Monolithic assembly matches discretise! for one field" begin
+    grids_dir = pkgdir(XCALibre, "examples/0_GRIDS")
+    mesh_dev = adapt(CPU(), UNV2D_mesh(joinpath(grids_dir, "quad.unv"), scale=0.025))
+    T = ScalarField(mesh_dev); initialise!(T, 1.5)
+    flux = FaceScalarField(mesh_dev)
+    for (i, f) in enumerate(mesh_dev.faces)
+        flux.values[i] = f.area * (f.normal[1] + 0.3*f.normal[2])
+    end
+    BCs = assign(region=mesh_dev, (T=[Dirichlet(:inlet, 1.0), Zerogradient(:outlet),
+        Neumann(:top, 0.5), DirichletFunction(:bottom, (x, t, i) -> 1 + x[1])],))
+    config = Configuration(
+        hardware=Hardware(backend=CPU(), workgroup=16),
+        runtime=Runtime(iterations=1, time_step=0.1, write_interval=-1),
+        schemes=(T=Schemes(),), solvers=nothing, boundaries=BCs)
+    rho = ConstantScalar(2.0)
+    eqn = (Time{Euler}(rho, T) + Divergence{Upwind}(flux, T) - Laplacian{Linear}(ConstantScalar(0.1), T)
+        + Si(ConstantScalar(3.0), T) == Source(ConstantScalar(1.0))) → ScalarEquation(T, BCs.T)
+    discretise!(eqn, T, config)
+    apply_boundary_conditions!(eqn, BCs.T, nothing, 0.0, config)
+
+    A, b = XCALibre.Solve.assemble_monolithic_system(MonolithicSystem([eqn], [T]), [BCs.T], config)
+    @test get_sparse_matrix(A) ≈ get_sparse_matrix(eqn.equation.A)
+    @test b ≈ eqn.equation.b
+
+    # an entry missing from the pattern fails instead of writing out of bounds
+    bad = SparseMatrixCSR(spdiagm(0 => ones(length(b))))
+    @test_throws Exception monolithic_discretise!(MonolithicSystem([eqn], [T]), bad, b, config)
+end
+
+@testset "Monolithic Newton with a nonlinear Laplacian" begin
+    # -∇²(T²) = 0 between T = 1 and T = 2: T² is linear, so the discrete solution is exact on quads
+    grids_dir = pkgdir(XCALibre, "examples/0_GRIDS")
+    mesh_dev = adapt(CPU(), UNV2D_mesh(joinpath(grids_dir, "quad40.unv"), scale=0.025))
+    T = ScalarField(mesh_dev); initialise!(T, 1.5)
+    BCs = assign(region=mesh_dev, (T=[Dirichlet(:inlet, 1.0), Dirichlet(:outlet, 2.0),
+        Zerogradient(:top), Zerogradient(:bottom)],))
+    config = Configuration(
+        hardware=Hardware(backend=CPU(), workgroup=1024),
+        runtime=Runtime(iterations=20, time_step=1.0, write_interval=-1),
+        schemes=(T=Schemes(),), solvers=nothing, boundaries=BCs)
+    eqn = (-Laplacian{Linear}(ConstantScalar(1.0), NonlinearMap(x -> x^2, x -> 2x), T)
+        == Source(ConstantScalar(0.0))) → ScalarEquation(T, BCs.T)
+    result = newton_solve!(MonolithicSystem([eqn], [T]), config; tol=1e-9, preconditioner=AMG())
+    @test result.converged
+    x = [c.centre[1] for c in mesh_dev.cells]
+    x0, x1 = extrema(n.coords[1] for n in mesh_dev.nodes)
+    @test T.values ≈ sqrt.(1 .+ 3 .* (x .- x0) ./ (x1 - x0)) rtol=1e-8
 end

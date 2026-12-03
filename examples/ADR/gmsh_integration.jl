@@ -48,8 +48,8 @@ function run_sim(mesh, mode_name)
     eqn = (L_phi → setup)(phi)
 
     # Explicitly initialize workspace
-    @reset eqn.preconditioner = set_preconditioner(setup.preconditioner, eqn)
-    @reset eqn.solver = XCALibre._workspace(setup.solver, _b(eqn))
+    @reset eqn.preconditioner = set_preconditioner(setup, eqn)
+    @reset eqn.solver = XCALibre._workspace(setup, eqn)
 
     @info "Solving Poisson on $mode_name mesh..."
     for i in 1:200

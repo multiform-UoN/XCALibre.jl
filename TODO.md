@@ -155,10 +155,10 @@ default linear solve has no field-aware block preconditioner.
 Status: the block pattern is taken from the terms of each equation
 (`_monolithic_block_pattern`, diagonal blocks always kept) and only active
 blocks are allocated. `newton_solve!` takes `equilibrate=true` like
-`solve_monolithic!`, and both take `preconditioner=:blockjacobi`
+`solve_monolithic!`, and both take `preconditioner=BlockJacobi()`
 (`MonolithicBlockJacobi`: exact LU per field block, diagonal fallback for a
 singular block). Newton returns `linear_iterations`. Saddle-point systems
-take `preconditioner=SchurSplit(p)` or `:schur` (automatic: blocks weaker
+take `preconditioner=SchurSplit(p)` or `SchurSplit()` (automatic: blocks weaker
 than their coupling): `MonolithicSchur`, block upper-triangular with an
 exact LU of the primary block and the Schur approximation `:mass`
 (S = C ± V/mu, needs `SchurSplit(p; viscosity=mu)`), SIMPLE (`:diag`,
@@ -488,8 +488,8 @@ performance-competitive.
 #### CPU-only (explicit design choice or technical blocker)
 - `linearize_physics` — ForwardDiff on CPU arrays; `_assert_cpu_linearization` throws if backend ≠ CPU
 - `Discretise_7_boundary_actions.jl` — `SparseMatrixCSC` row surgery, `Vector{AbstractBoundaryAction}` dynamic dispatch; documented CPU-only
-- `monolithic_discretise!` — sequential CPU loop (equations × cells × faces); no `@kernel`
-- `monolithic_apply_bcs!` — sequential CPU loop over boundary faces
+- `monolithic_discretise!` — `@kernel`, one launch per (equation, term); tested on CPU only
+- `monolithic_apply_bcs!` — `@kernel` over boundary cells; tested on CPU only
 - `newton_solve!` (all variants) — depends on `linearize_physics`
 
 #### GPU-dangerous abstractions (need redesign before GPU port)

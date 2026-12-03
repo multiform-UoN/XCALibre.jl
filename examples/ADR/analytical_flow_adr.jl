@@ -74,8 +74,8 @@ C_eqn_template = (
 ) → ScalarEquation(C, BCs.C)
 
 # Initialise solver
-@reset C_eqn_template.preconditioner = set_preconditioner(solvers.C.preconditioner, C_eqn_template)
-@reset C_eqn_template.solver = XCALibre._workspace(solvers.C.solver, XCALibre._b(C_eqn_template))
+@reset C_eqn_template.preconditioner = set_preconditioner(solvers.C, C_eqn_template)
+@reset C_eqn_template.solver = XCALibre._workspace(solvers.C, C_eqn_template)
 
 @info "Solving Non-Linear ADR with analytical flow..."
 for i in 1:50

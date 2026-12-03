@@ -125,8 +125,8 @@ for outer in 1:n_outer
     ) → ScalarEquation(C1, BCs.C1)
 
     # Initialise solver
-    @reset C1_eqn.preconditioner = set_preconditioner(solvers.C.preconditioner, C1_eqn)
-    @reset C1_eqn.solver = XCALibre._workspace(solvers.C.solver, XCALibre._b(C1_eqn))
+    @reset C1_eqn.preconditioner = set_preconditioner(solvers.C, C1_eqn)
+    @reset C1_eqn.solver = XCALibre._workspace(solvers.C, C1_eqn)
 
     # Automatic Linearization (BCs + Source) - pass field-specific BCs for NonLinearRobin
     updated_bcs1, C1_eqn = linearize_physics(BCs.C1, C1_eqn; susp=true)
@@ -142,8 +142,8 @@ for outer in 1:n_outer
         Source(ConstantScalar(0.0))
     ) → ScalarEquation(C2, BCs.C2)
 
-    @reset C2_eqn.preconditioner = set_preconditioner(solvers.C.preconditioner, C2_eqn)
-    @reset C2_eqn.solver = XCALibre._workspace(solvers.C.solver, XCALibre._b(C2_eqn))
+    @reset C2_eqn.preconditioner = set_preconditioner(solvers.C, C2_eqn)
+    @reset C2_eqn.solver = XCALibre._workspace(solvers.C, C2_eqn)
 
     updated_bcs2, C2_eqn = linearize_physics(BCs.C2, C2_eqn; susp=true)
     res2 = solve_equation!(C2_eqn, C2, updated_bcs2, solvers.C, config)

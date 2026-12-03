@@ -106,8 +106,8 @@ L_C = ( (
 ) → BCs.C ) → solvers.C
 
 C_eqn = L_C(C)
-@reset C_eqn.preconditioner = set_preconditioner(solvers.C.preconditioner, C_eqn)
-@reset C_eqn.solver = XCALibre._workspace(solvers.C.solver, XCALibre._b(C_eqn))
+@reset C_eqn.preconditioner = set_preconditioner(solvers.C, C_eqn)
+@reset C_eqn.solver = XCALibre._workspace(solvers.C, C_eqn)
 
 @info "Solving Laplace equation..."
 for iter in 1:200

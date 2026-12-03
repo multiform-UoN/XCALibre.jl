@@ -61,8 +61,8 @@ C_eqn = (
     Source(ConstantScalar(0.0))
 ) → ScalarEquation(C, BCs.C)
 
-@reset C_eqn.preconditioner = set_preconditioner(solvers.C.preconditioner, C_eqn)
-@reset C_eqn.solver = XCALibre._workspace(solvers.C.solver, XCALibre._b(C_eqn))
+@reset C_eqn.preconditioner = set_preconditioner(solvers.C, C_eqn)
+@reset C_eqn.solver = XCALibre._workspace(solvers.C, C_eqn)
 
 # 4. Benchmark Iterations
 @info "Starting benchmark (10 iterations)..."

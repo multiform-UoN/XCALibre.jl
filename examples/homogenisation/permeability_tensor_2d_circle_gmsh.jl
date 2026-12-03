@@ -155,10 +155,10 @@ function solve_cell_problem(model, config, e_j; pref=0.0)
     U_eqn = L_U(U)
     p_eqn = L_p(p)
 
-    @reset U_eqn.preconditioner = set_preconditioner(solvers.U.preconditioner, U_eqn)
-    @reset p_eqn.preconditioner = set_preconditioner(solvers.p.preconditioner, p_eqn)
-    @reset U_eqn.solver = XCALibre._workspace(solvers.U.solver, XCALibre._b(U_eqn, XDir()))
-    @reset p_eqn.solver = XCALibre._workspace(solvers.p.solver, XCALibre._b(p_eqn))
+    @reset U_eqn.preconditioner = set_preconditioner(solvers.U, U_eqn)
+    @reset p_eqn.preconditioner = set_preconditioner(solvers.p, p_eqn)
+    @reset U_eqn.solver = XCALibre._workspace(solvers.U, U_eqn, XDir())
+    @reset p_eqn.solver = XCALibre._workspace(solvers.p, p_eqn)
 
     turbulenceModel, config = initialise(model.turbulence, model, mdotf, p_eqn, config)
 

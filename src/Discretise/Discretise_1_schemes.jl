@@ -374,17 +374,6 @@ end
     return ac * term.jacobian[cID], b - ac * term.offset[cID]
 end
 
-# Monolithic assembly still walks one cell and one face at a time. Bridge that
-# loop onto the upstream scheme! so both paths share the same coefficients.
-@inline function scheme_contribution!(
-    term, nzval, cell, face, cellN, ns, cID, nID, cIndex, nIndex, fID, prev, runtime)
-    mesh = _term_phi(term).mesh
-    ac, an = scheme!(term, nzval, mesh.cells, mesh.faces, nID, ns, cIndex, nIndex, fID, prev, runtime)
-    bface = has_face_source(typeof(term)) ?
-        scheme_face_source!(term, mesh.cells, mesh.faces, cID, nID, ns, fID) : zero(eltype(nzval))
-    return ac, an, bface
-end
-
 # BIHARMONIC. Orthogonal-mesh stencil: area/delta^2, no non-orthogonal correction.
 @inline function scheme!(
     term::Operator{F,P,I,Biharmonic{T}},

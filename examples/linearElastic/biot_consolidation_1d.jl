@@ -181,8 +181,8 @@ pde_p = (
 L_p = pde_p → BCs.p
 p_eqn = L_p(p)
 @reset p_eqn.setup = solvers.p
-@reset p_eqn.preconditioner = set_preconditioner(solvers.p.preconditioner, p_eqn)
-@reset p_eqn.solver = _workspace(solvers.p.solver, XCALibre._b(p_eqn))
+@reset p_eqn.preconditioner = set_preconditioner(solvers.p, p_eqn)
+@reset p_eqn.solver = _workspace(solvers.p, p_eqn)
 
 # ── Time loop ─────────────────────────────────────────────────────────────────
 @info "Starting fixed-stress Biot consolidation loop..."

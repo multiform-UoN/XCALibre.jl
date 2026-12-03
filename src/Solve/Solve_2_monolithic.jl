@@ -1,5 +1,5 @@
 export solve_monolithic!, newton_solve!, monolithic_residual!, set_fields!, update_fields!
-export apply_monolithic_reference!, MonolithicBlockJacobi, MonolithicSchur, SchurSplit
+export apply_monolithic_reference!, MonolithicBlockJacobi, MonolithicSchur, SchurSplit, BlockJacobi
 export get_sparse_matrix
 
 function get_sparse_matrix(A_csr)
@@ -13,8 +13,15 @@ function get_sparse_matrix(A_csr)
     return sparse(I_row, csr.colval, csr.nzval, size(csr)...)
 end
 
-# `preconditioner` (keyword of the monolithic solvers) overrides the field setup, e.g. :blockjacobi
+# `preconditioner` (keyword of the monolithic solvers) overrides the field setup, e.g. BlockJacobi()
 function _monolithic_solver_setup(config, use_preconditioner, preconditioner=nothing)
+    setup = _monolithic_field_setup(config, use_preconditioner, preconditioner)
+    # AMG works on one field at a time: precondition each diagonal block with it
+    setup.preconditioner isa AMG || return setup
+    return (solver=setup.solver, preconditioner=BlockJacobi(setup.preconditioner))
+end
+
+function _monolithic_field_setup(config, use_preconditioner, preconditioner)
     config.solvers === nothing && return (solver=Gmres(), preconditioner=preconditioner)
     setup = first(config.solvers)
     setup === nothing && return (solver=Gmres(), preconditioner=preconditioner)
@@ -27,7 +34,7 @@ end
 function _monolithic_preconditioner(preconditioner_type, A_op, mesh, config, sys=nothing,
                                     previous=nothing)
     preconditioner_type === nothing && return (M=I, ldiv=false, storage=nothing)
-    preconditioner_type isa Union{Symbol,SchurSplit} &&
+    preconditioner_type isa Union{SchurSplit,BlockJacobi} &&
         return _block_preconditioner(preconditioner_type, A_op, mesh, config, sys, previous)
 
     P = Preconditioner{typeof(preconditioner_type)}(A_op)
@@ -134,14 +141,80 @@ function _build_monolithic_sparsity(n_vars, n_cells, mesh, TF, active=trues(n_va
 end
 
 """
-    MonolithicBlockJacobi(A_csr, n_vars, n_cells)
+    BlockJacobi(block=nothing)
+
+Selects `MonolithicBlockJacobi` with `block` as the solver of each field block: `nothing` for a
+sparse LU or `AMG(...)` for one multigrid V-cycle,
+which needs far less memory on large meshes. Passing `preconditioner=AMG(...)` to the monolithic
+solvers is `BlockJacobi(AMG(...))`.
+"""
+struct BlockJacobi{B}
+    block::B
+    BlockJacobi(block=nothing) = (b = _check_block_solver(block); new{typeof(b)}(b))
+end
+
+_check_block_solver(::Nothing) = nothing
+_check_block_solver(a::AMG) = (_check_amg_solver(a, Bicgstab()); a)
+_check_block_solver(b) = throw(ArgumentError(
+    "a monolithic block solver is nothing (sparse LU) or AMG(...), not $(typeof(b))"))
+
+# GMRES and BiCGStab need a fixed linear preconditioner. The scaled coarse correction depends on
+# the right-hand side, so it is switched off; an Iterative coarse solve is refused.
+function _linear_amg(a::AMG)
+    _check_amg_solver(a, Bicgstab())
+    a.native.scale_correction || return a
+    (; coarse, fuse) = a.native
+    native = NativeAMG(; coarse, scale_correction=false, fuse)
+    linear = AMG(a.coarsening; smoother=a.smoother, sweeps=a.sweeps, coarsest=a.coarsest,
+        refresh=a.refresh, native)
+    return _with_storage(linear, _amg_storage(a))
+end
+
+# one V-cycle of AMG on a diagonal block, applied with `\`; built on the CPU
+struct AMGBlock{W,S,M}
+    workspace::W
+    solver::S
+    A::M
+end
+LinearAlgebra.issuccess(::AMGBlock) = true
+Base.:\(F::AMGBlock, x::AbstractVector) =
+    amg_apply_preconditioner!(similar(x), F.workspace.hierarchy, F.solver, x)
+
+const _BLOCK_CONFIG = (hardware=(backend=CPU(), workgroup=1024),)
+
+# `previous` keeps the aggregates, and the coarse levels for `refresh` updates (see AMG), while the
+# sparsity pattern is unchanged: a Schur complement may drop entries that cancel
+_block_solver(::Nothing, B, previous=nothing) = _lu(B, previous)
+function _block_solver(amg::AMG, B, previous=nothing)
+    solver = _linear_amg(amg)
+    isdiag(B) && return _lu(B, nothing)
+    A = _wrap_sparse(B)
+    reuse = previous isa AMGBlock && previous.solver == solver &&
+        _rowptr(previous.A) == _rowptr(A) && _colval(previous.A) == _colval(A)
+    ws = reuse ? previous.workspace : _workspace(solver, zeros(eltype(B), size(B, 1)),
+        _index_type(A); solver=Bicgstab())
+    try
+        update!(ws, A, solver, _BLOCK_CONFIG)
+    catch e
+        # blocks that cannot be coarsened (ArgumentError) or have a singular coarse operator
+        e isa Union{ArgumentError,SingularException} || rethrow()
+        @warn "AMG setup failed on a monolithic block; using a sparse LU" exception=e maxlog=1
+        return _lu(B, nothing)
+    end
+    return AMGBlock(ws, solver, A)
+end
+
+"""
+    MonolithicBlockJacobi(A_csr, n_vars, n_cells; block=nothing)
 
 Field-split (block-Jacobi) preconditioner of a monolithic matrix: an exact sparse LU of each
-diagonal block (i, i), applied with `ldiv!`. A block whose LU fails, such as the zero pressure block
+diagonal block (i, i), or an AMG V-cycle with `block=AMG(...)`, applied with `ldiv!`. A block whose
+LU fails, or with a zero on its diagonal under AMG, such as the zero pressure block
 of a saddle-point system, uses the inverse of its diagonal (identity where that is zero), so for
 Stokes-type systems this is a velocity-only preconditioner: use `MonolithicSchur` there. CPU only.
 
-Select it with `preconditioner=:blockjacobi` in `solve_monolithic!` or `newton_solve!`.
+Select it with `preconditioner=BlockJacobi()` or `BlockJacobi(AMG())` in `solve_monolithic!` or
+`newton_solve!`.
 """
 struct MonolithicBlockJacobi{R,F}
     ranges::R
@@ -160,20 +233,22 @@ function _lu(B, previous::SparseArrays.UMFPACK.UmfpackLU)
     end
 end
 
-function _block_factor(B, previous=nothing)
-    F = _lu(B, previous)
-    issuccess(F) && return F
+function _block_factor(B, previous=nothing, block=nothing)
     d = Vector(diag(B))
+    if block === nothing || !any(iszero, d)
+        F = _block_solver(block, B, previous)
+        issuccess(F) && return F
+    end
     return Diagonal(map(x -> iszero(x) ? one(x) : x, d))
 end
 
 function MonolithicBlockJacobi(A_csr::SparseMatricesCSR.SparseMatrixCSR, n_vars, n_cells;
-                               previous=nothing)
+                               block=nothing, previous=nothing)
     A = get_sparse_matrix(A_csr)
     ranges = [((i - 1) * n_cells + 1):(i * n_cells) for i in 1:n_vars]
     old = previous isa MonolithicBlockJacobi && previous.ranges == ranges ?
         previous.factors : ntuple(_ -> nothing, n_vars)
-    factors = Tuple(_block_factor(A[r, r], old[i]) for (i, r) in enumerate(ranges))
+    factors = Tuple(_block_factor(A[r, r], old[i], block) for (i, r) in enumerate(ranges))
     return MonolithicBlockJacobi(ranges, factors)
 end
 
@@ -185,23 +260,29 @@ function LinearAlgebra.ldiv!(y::AbstractVector, P::MonolithicBlockJacobi, x::Abs
 end
 
 """
-    SchurSplit(fields...; approximation=:auto, viscosity=nothing)
-    SchurSplit(; approximation=:auto, viscosity=nothing)
+    SchurSplit(fields...; approximation=:auto, viscosity=nothing, primary=nothing, schur=nothing)
 
 Selects `MonolithicSchur` with `fields` (scalar fields of the system, or their block indices) as
-the constraint fields, e.g. `SchurSplit(p; viscosity=nu)` for Stokes. Without fields, and with
-`preconditioner=:schur`, they are picked automatically (see `MonolithicSchur`). `approximation`
+the constraint fields, e.g. `SchurSplit(p; viscosity=nu)` for Stokes. Without fields
+they are picked automatically (see `MonolithicSchur`). `approximation`
 sets S: `:mass` (C + V/μ), `:diag` (SIMPLE), `:rowsum` (SIMPLEC) or `:auto`. `viscosity` (number,
 `ConstantScalar`, `ScalarField` or vector of cell values) is needed by `:mass` and by `:auto` to
-choose it; `:schur` alone uses `:diag`.
+choose it; without it `:auto` is `:diag`.
+
+`primary` and `schur` are the solvers of the primary block and of S: `nothing` for a sparse LU or
+`AMG(...)` for one V-cycle. AMG on the primary block suits elliptic fields that are weakly coupled to
+each other (Stokes velocity); strongly coupled ones, such as velocity and stress, need the LU.
 """
-struct SchurSplit{F<:Tuple,V}
+struct SchurSplit{F<:Tuple,V,P,S}
     fields::F
     approximation::Symbol
     viscosity::V
+    primary::P
+    schur::S
 end
-SchurSplit(fields...; approximation=:auto, viscosity=nothing) =
-    SchurSplit(fields, approximation, viscosity)
+SchurSplit(fields...; approximation=:auto, viscosity=nothing, primary=nothing, schur=nothing) =
+    SchurSplit(fields, approximation, viscosity, _check_block_solver(primary),
+        _check_block_solver(schur))
 
 """
     MonolithicSchur(A_csr, n_vars, n_cells, schur_blocks)
@@ -215,8 +296,8 @@ B and C (constraint rows):
         [0  S ]
 
 A is factorised exactly (sparse LU of the whole primary block, including the coupling between
-primary fields) and S, an approximation of the Schur complement C - B A⁻¹ Bᵀ, is assembled and
-factorised. With an exact S, GMRES on P⁻¹ converges in two iterations, so the iteration count
+primary fields; an AMG V-cycle with `primary_solver=AMG(...)`) and S, an approximation of the Schur complement C - B A⁻¹ Bᵀ, is assembled and
+factorised (an AMG V-cycle with `schur_solver=AMG(...)`). With an exact S, GMRES on P⁻¹ converges in two iterations, so the iteration count
 measures the quality of S (`approximation`):
 
 - `:diag`: S = C - B diag(A)⁻¹ Bᵀ (SIMPLE); `:rowsum`: absolute row sums of A (SIMPLEC).
@@ -234,7 +315,7 @@ measures the quality of S (`approximation`):
 A singular S (a pressure without a reference row or gauge) is shifted by 1e-10 of its largest
 diagonal entry. CPU only.
 
-Automatic selection (`preconditioner=:schur`): a field block is a constraint block when its
+Automatic selection (`SchurSplit()`): a field block is a constraint block when its
 diagonal block is weaker than its coupling, mean row sum of |A_ii| < mean row sum of |A_ij|, j ≠ i
 (the pressure row of Stokes: a small stabilisation against the divergence).
 """
@@ -251,7 +332,7 @@ end
 
 function MonolithicSchur(A_csr::SparseMatricesCSR.SparseMatrixCSR, n_vars, n_cells, schur_blocks;
                          approximation=:diag, viscosity=nothing, volumes=nothing,
-                         previous=nothing)
+                         primary_solver=nothing, schur_solver=nothing, previous=nothing)
     isempty(schur_blocks) && throw(ArgumentError("Schur preconditioner: no constraint field"))
     length(schur_blocks) < n_vars || throw(ArgumentError("Schur preconditioner: no primary field"))
     A = get_sparse_matrix(A_csr)
@@ -281,10 +362,10 @@ function MonolithicSchur(A_csr::SparseMatricesCSR.SparseMatrixCSR, n_vars, n_cel
 
     reuse = previous isa MonolithicSchur && previous.schur == schur &&
         previous.approximation === approximation
-    FA = _lu(App, reuse ? previous.FA : nothing)
+    FA = _block_solver(primary_solver, App, reuse ? previous.FA : nothing)
     issuccess(FA) || throw(ArgumentError(
         "Schur preconditioner: the primary block is singular; check the constraint fields"))
-    FS = _lu(S, reuse ? previous.FS : nothing)
+    FS = _block_solver(schur_solver, S, reuse ? previous.FS : nothing)
     if !issuccess(FS)
         shift = 1e-10 * maximum(abs, diag(S); init=one(eltype(S)))
         FS = lu(S + shift * I)
@@ -355,25 +436,23 @@ end
 _schur_block_index(sys, i::Integer) = i
 _schur_block_index(sys, phi) = sys.field_to_idx[objectid(phi.values)]
 
-function _block_preconditioner(kind, A_op, mesh, config, sys=nothing, previous=nothing)
+function _block_preconditioner(kind::BlockJacobi, A_op, mesh, config, sys=nothing, previous=nothing)
+    n_cells = length(mesh.cells)
+    A_csr = parent(A_op)
+    P = MonolithicBlockJacobi(A_csr, size(A_csr, 1) ÷ n_cells, n_cells; block=kind.block, previous)
+    return (M=P, ldiv=true, storage=P)
+end
+
+function _block_preconditioner(kind::SchurSplit, A_op, mesh, config, sys=nothing, previous=nothing)
     A_csr = parent(A_op)
     n_cells = length(mesh.cells)
     n_vars = size(A_csr, 1) ÷ n_cells
-    if kind === :blockjacobi
-        P = MonolithicBlockJacobi(A_csr, n_vars, n_cells; previous)
-    elseif kind === :schur
-        P = MonolithicSchur(A_csr, n_vars, n_cells, _auto_schur_blocks(A_csr, n_vars, n_cells);
-                            previous)
-    elseif kind isa SchurSplit
-        blocks = isempty(kind.fields) ? _auto_schur_blocks(A_csr, n_vars, n_cells) :
-            [_schur_block_index(sys, f) for f in kind.fields]
-        volumes = kind.viscosity === nothing ? nothing : [c.volume for c in mesh.cells]
-        P = MonolithicSchur(A_csr, n_vars, n_cells, blocks; approximation=kind.approximation,
-                            viscosity=kind.viscosity, volumes, previous)
-    else
-        throw(ArgumentError("Unknown monolithic preconditioner :$kind " *
-            "(valid: :blockjacobi, :schur, SchurSplit(fields...), or a field preconditioner)"))
-    end
+    blocks = isempty(kind.fields) ? _auto_schur_blocks(A_csr, n_vars, n_cells) :
+        [_schur_block_index(sys, f) for f in kind.fields]
+    volumes = kind.viscosity === nothing ? nothing : [c.volume for c in mesh.cells]
+    P = MonolithicSchur(A_csr, n_vars, n_cells, blocks; approximation=kind.approximation,
+        viscosity=kind.viscosity, volumes, primary_solver=kind.primary, schur_solver=kind.schur,
+        previous)
     return (M=P, ldiv=true, storage=P)
 end
 
@@ -604,8 +683,8 @@ end
     newton_solve!(sys::MonolithicSystem, [bcs_list], config; kwargs...)
 
 Solve a CPU monolithic block system with assembled Newton linearisation.
-`equilibrate=true` row/column-scales each correction system; `preconditioner=:blockjacobi`
-uses `MonolithicBlockJacobi` (exact LU of each field block), and `:schur` or `SchurSplit(p)`
+`equilibrate=true` row/column-scales each correction system; `preconditioner=BlockJacobi()`
+uses `MonolithicBlockJacobi` (exact LU of each field block; V-cycles with `BlockJacobi(AMG())`), and `SchurSplit(p)`
 uses `MonolithicSchur` (saddle-point systems) for the Krylov solve.
 Operators explicitly bound to another scalar field are routed to the
 corresponding off-diagonal block. General multivariate nonlinear maps and GPU

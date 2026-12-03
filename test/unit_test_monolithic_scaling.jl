@@ -56,7 +56,7 @@ end
     plain = solve_monolithic!(sys, config; diagnostics=true)
     x_plain = vcat(copy(a.values), copy(b.values))
     initialise!(a, 0.0); initialise!(b, 0.0)
-    bj = solve_monolithic!(sys, config; preconditioner=:blockjacobi, diagnostics=true)
+    bj = solve_monolithic!(sys, config; preconditioner=BlockJacobi(), diagnostics=true)
     x_bj = vcat(copy(a.values), copy(b.values))
 
     @test norm(x_plain - x_direct) <= 1e-7 * norm(x_direct)
@@ -65,9 +65,8 @@ end
     @test bj.linear[end].gmres_iterations <= 3
     @test bj.linear[end].gmres_iterations < plain.linear[end].gmres_iterations
 
-    @test_throws ArgumentError solve_monolithic!(sys, config; preconditioner=:unknown)
-    # neither block is weaker than its coupling: :schur refuses to guess
-    @test_throws ArgumentError solve_monolithic!(sys, config; preconditioner=:schur)
+    # neither block is weaker than its coupling: SchurSplit() refuses to guess
+    @test_throws ArgumentError solve_monolithic!(sys, config; preconditioner=SchurSplit())
 end
 
 @testset "Monolithic Newton with equilibration and block-Jacobi" begin
@@ -82,7 +81,7 @@ end
     sys = MonolithicSystem([L_T(T)], [T])
     config = scaling_config((:T,), BCs; iterations=12)
 
-    result = newton_solve!(sys, config; tol=1e-3, equilibrate=true, preconditioner=:blockjacobi)
+    result = newton_solve!(sys, config; tol=1e-3, equilibrate=true, preconditioner=BlockJacobi())
     @test result.converged
     @test all(isapprox.(T.values, 2.0; atol=1e-8))
     @test length(result.linear_iterations) == result.iterations - 1
@@ -156,7 +155,7 @@ end
     @test XCALibre.Solve._auto_schur_blocks(A_csr, 3, sys.n_cells) == [3]
 
     its = Dict{String,Int}()
-    for (name, pc) in [("blockjacobi", :blockjacobi), ("schur", SchurSplit(p)), ("auto", :schur)]
+    for (name, pc) in [("blockjacobi", BlockJacobi()), ("schur", SchurSplit(p)), ("auto", SchurSplit())]
         foreach(f -> initialise!(f, 0.0), (u, v, p))
         d = solve_monolithic!(sys, config; reference, preconditioner=pc, diagnostics=true)
         x = vcat(u.values, v.values, p.values)
@@ -209,4 +208,79 @@ end
     weak_diag = cavity_iterations("quad40.unv", 1e-3, p -> SchurSplit(p; approximation=:diag))
     @test weak_auto == weak_diag
     @test_throws ArgumentError cavity_iterations("quad.unv", 1.0, p -> SchurSplit(p; approximation=:mass))
+end
+
+@testset "AMG field blocks" begin
+    u = ScalarField(mesh_dev); initialise!(u, 0.0)
+    v = ScalarField(mesh_dev); initialise!(v, 0.0)
+    BCs = assign(region=mesh_dev, (
+        u = [Dirichlet(name, 0.0) for name in walls],
+        v = [Dirichlet(name, 1.0) for name in walls]))
+    L_u = (-Laplacian{Linear}(ConstantScalar(1.0)) + Si(ConstantScalar(0.1), v) == Source(1.0)) → BCs.u
+    L_v = (-Laplacian{Linear}(ConstantScalar(2.0)) + Si(ConstantScalar(0.1), u) == Source(1.0)) → BCs.v
+    sys = MonolithicSystem([L_u(u), L_v(v)], [u, v])
+    config = scaling_config((:u, :v), BCs)
+    A_csr, rhs = XCALibre.Solve.assemble_monolithic_system(sys, nothing, config)
+    n = sys.n_cells
+    x_direct = get_sparse_matrix(A_csr) \ rhs
+
+    # the V-cycle is a fixed linear operator, also through the public constructor
+    for amg in (AMG(), AMG(SmoothedAggregation()), AMG(coarsest=10))
+        P = MonolithicBlockJacobi(A_csr, 2, n; block=amg)
+        @test P.factors[1] isa XCALibre.Solve.AMGBlock
+        rng = MersenneTwister(2)
+        x1, x2 = randn(rng, 2n), randn(rng, 2n)
+        y1, y2, y3 = (similar(x1) for _ in 1:3)
+        ldiv!(y1, P, x1); ldiv!(y2, P, x2); ldiv!(y3, P, 2 .* x1 .- 3 .* x2)
+        @test y3 ≈ 2 .* y1 .- 3 .* y2
+        # same pattern: the hierarchy is kept
+        Q = MonolithicBlockJacobi(A_csr, 2, n; block=amg, previous=P)
+        @test Q.factors[1].workspace === P.factors[1].workspace
+    end
+
+    for pc in (BlockJacobi(AMG(coarsest=10)), AMG())
+        foreach(f -> initialise!(f, 0.0), (u, v))
+        d = solve_monolithic!(sys, config; preconditioner=pc, diagnostics=true)
+        @test d.linear[end].solved
+        @test norm(vcat(u.values, v.values) - x_direct) <= 1e-7 * norm(x_direct)
+    end
+
+    # blocks AMG cannot coarsen fall back to LU: diagonal, and singular pairwise coarse operator
+    solver = XCALibre.Solve._block_solver
+    D = spdiagm(0 => [1.0, 2.0, 4.0])
+    @test solver(AMG(), D) \ [1.0, 2.0, 4.0] ≈ ones(3)
+    B = blockdiag(sparse([1.0 2.0; -2.0 -1.0]), sparse([1.0 2.0; -2.0 -1.0]))
+    @test B * (solver(AMG(), B) \ ones(4)) ≈ ones(4)
+    @test_throws ArgumentError BlockJacobi(Jacobi())
+    @test_throws ArgumentError BlockJacobi(AMG(native=NativeAMG(coarse=Iterative())))
+end
+
+@testset "AMG blocks in the Schur preconditioner" begin
+    m = adapt(backend, UNV2D_mesh(joinpath(grids_dir, "quad40.unv"), scale=0.025))
+    vol = [c.volume for c in m.cells]
+    u = ScalarField(m); v = ScalarField(m); p = ScalarField(m)
+    W = (:top, :bottom, :inlet, :outlet)
+    BCs = assign(region=m, (
+        u = [Dirichlet(:top, 1.0), Dirichlet(:bottom, 0.0), Dirichlet(:inlet, 0.0), Dirichlet(:outlet, 0.0)],
+        v = [Dirichlet(w, 0.0) for w in W],
+        p = [Zerogradient(w) for w in W]))
+    one_cst = ConstantScalar(1.0)
+    L_u = (-Laplacian{Linear}(one_cst) + ScalarGrad{Linear,1}(one_cst, p) == Source(0.0)) → BCs.u
+    L_v = (-Laplacian{Linear}(one_cst) + ScalarGrad{Linear,2}(one_cst, p) == Source(0.0)) → BCs.v
+    L_p = (-Laplacian{Linear}(ConstantScalar(sum(vol)/length(vol))) + VectorDiv{Linear,1}(one_cst, u)
+           + VectorDiv{Linear,2}(one_cst, v) == Source(0.0)) → BCs.p
+    sys = MonolithicSystem([L_u(u), L_v(v), L_p(p)], [u, v, p])
+    config = scaling_config((:u, :v, :p), BCs)
+    amg = AMG(SmoothedAggregation(); coarsest=50)
+    function run(pc)
+        foreach(f -> initialise!(f, 0.0), (u, v, p))
+        d = solve_monolithic!(sys, config; reference=(3, 0.0, 1), preconditioner=pc, diagnostics=true)
+        @test d.linear[end].solved
+        vcat(u.values, v.values, p.values), d.linear[end].gmres_iterations
+    end
+    x_lu, its_lu = run(SchurSplit(p; viscosity=1.0))
+    x_amg, its_amg = run(SchurSplit(p; viscosity=1.0, primary=amg, schur=amg))
+    @info "Schur GMRES iterations" its_lu its_amg
+    @test norm(x_amg - x_lu) <= 1e-6 * norm(x_lu)
+    @test its_amg <= 4 * its_lu
 end

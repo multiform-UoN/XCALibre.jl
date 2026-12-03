@@ -90,8 +90,8 @@ L_C = ((
 ) → BCs.C) → solvers.C
 
 C_eqn = L_C(C)
-@reset C_eqn.preconditioner = set_preconditioner(solvers.C.preconditioner, C_eqn)
-@reset C_eqn.solver = XCALibre._workspace(solvers.C.solver, XCALibre._b(C_eqn))
+@reset C_eqn.preconditioner = set_preconditioner(solvers.C, C_eqn)
+@reset C_eqn.solver = XCALibre._workspace(solvers.C, C_eqn)
 
 @info "Solving Scalar Transport..."
 for i in 1:100

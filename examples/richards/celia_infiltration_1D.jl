@@ -67,8 +67,8 @@ dt = Ref(dt0)
 rhs = ScalarField(mesh)                                # θⁿ/Δt
 L = richards_operator(soil, Ks, Fg, dt, rhs, BCs.h, solvers.h)
 eqn = L(h)
-@reset eqn.preconditioner = set_preconditioner(solvers.h.preconditioner, eqn)
-@reset eqn.solver = _workspace(solvers.h.solver, XCALibre._b(eqn))
+@reset eqn.preconditioner = set_preconditioner(solvers.h, eqn)
+@reset eqn.solver = _workspace(solvers.h, eqn)
 bvals = dirichlet_faces(mesh, Dict(:top => h_top, :bottom => h_bottom))
 
 # tracer operator: (θ/Δt) c + ∇·(F c) - ∇·(D ∇c) = θⁿ cⁿ/Δt
@@ -76,8 +76,8 @@ F = FaceScalarField(mesh); Dface = FaceScalarField(mesh)
 θdt = ScalarField(mesh); crhs = ScalarField(mesh)
 Lc = ((Si(θdt) + Divergence{Upwind}(F) - Laplacian{Linear}(Dface) == Source(crhs)) → BCs.c) → solvers.c
 ceqn = Lc(c)
-@reset ceqn.preconditioner = set_preconditioner(solvers.c.preconditioner, ceqn)
-@reset ceqn.solver = _workspace(solvers.c.solver, XCALibre._b(ceqn))
+@reset ceqn.preconditioner = set_preconditioner(solvers.c, ceqn)
+@reset ceqn.solver = _workspace(solvers.c, ceqn)
 
 function tracer_step!(θold, θnew, Δt)
     darcy_flux!(F, mesh, soil, Ks, Fg, h, bvals)

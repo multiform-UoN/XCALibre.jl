@@ -37,10 +37,10 @@ function stokes_upscaling!(model, config, J_macro; output=VTK(), pref=0.0)
         - Laplacian{schemes.p.laplacian}(rDf, p) == - Source(divHv)
     ) → ScalarEquation(p, boundaries.p)
 
-    @reset U_eqn.preconditioner = set_preconditioner(solvers.U.preconditioner, U_eqn)
-    @reset p_eqn.preconditioner = set_preconditioner(solvers.p.preconditioner, p_eqn)
-    @reset U_eqn.solver = XCALibre._workspace(solvers.U.solver, XCALibre._b(U_eqn, XDir()))
-    @reset p_eqn.solver = XCALibre._workspace(solvers.p.solver, XCALibre._b(p_eqn))
+    @reset U_eqn.preconditioner = set_preconditioner(solvers.U, U_eqn)
+    @reset p_eqn.preconditioner = set_preconditioner(solvers.p, p_eqn)
+    @reset U_eqn.solver = XCALibre._workspace(solvers.U, U_eqn, XDir())
+    @reset p_eqn.solver = XCALibre._workspace(solvers.p, p_eqn)
 
     turbulenceModel, config = initialise(model.turbulence, model, mdotf, p_eqn, config)
 
@@ -207,8 +207,8 @@ psi_eqn = (
     Source(psi_rhs) # RHS updated in power iterations: lambda * psi_old
 ) → ScalarEquation(psi, BCs.psi)
 
-@reset psi_eqn.preconditioner = set_preconditioner(solvers.psi.preconditioner, psi_eqn)
-@reset psi_eqn.solver = XCALibre._workspace(solvers.psi.solver, XCALibre._b(psi_eqn))
+@reset psi_eqn.preconditioner = set_preconditioner(solvers.psi, psi_eqn)
+@reset psi_eqn.solver = XCALibre._workspace(solvers.psi, psi_eqn)
 
 lambda = 1.0
 lambda_old = 1.0
@@ -266,8 +266,8 @@ X_eqn = (
     Source(sourceX)
 ) → ScalarEquation(X_corr, BCs.X_corr)
 
-@reset X_eqn.preconditioner = set_preconditioner(solvers.X_corr.preconditioner, X_eqn)
-@reset X_eqn.solver = XCALibre._workspace(solvers.X_corr.solver, XCALibre._b(X_eqn))
+@reset X_eqn.preconditioner = set_preconditioner(solvers.X_corr, X_eqn)
+@reset X_eqn.solver = XCALibre._workspace(solvers.X_corr, X_eqn)
 
 for iter in 1:100
     res_X = solve_equation!(X_eqn, X_corr, BCs.X_corr, solvers.X_corr, config)

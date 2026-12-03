@@ -80,8 +80,8 @@ function objective_dispersivity(params)
     ) → ScalarEquation(X, BCs.X)
 
     # Solve
-    @reset X_eqn.preconditioner = set_preconditioner(solvers.X.preconditioner, X_eqn)
-    @reset X_eqn.solver = XCALibre._workspace(solvers.X.solver, XCALibre._b(X_eqn))
+    @reset X_eqn.preconditioner = set_preconditioner(solvers.X, X_eqn)
+    @reset X_eqn.solver = XCALibre._workspace(solvers.X, X_eqn)
     solve_equation!(X_eqn, X, BCs.X, solvers.X, config)
 
     # Calculate Effective Dispersion: D* = D_mol + <v*X>

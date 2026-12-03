@@ -68,8 +68,8 @@ psi_eqn = (
     ==
     Source(ConstantScalar(S_val))
 ) → ScalarEquation(psi, BCs.psi)
-@reset psi_eqn.preconditioner = set_preconditioner(solvers.psi.preconditioner, psi_eqn)
-@reset psi_eqn.solver = XCALibre._workspace(solvers.psi.solver, XCALibre._b(psi_eqn))
+@reset psi_eqn.preconditioner = set_preconditioner(solvers.psi, psi_eqn)
+@reset psi_eqn.solver = XCALibre._workspace(solvers.psi, psi_eqn)
 res_psi = solve_equation!(psi_eqn, psi, BCs.psi, solvers.psi, config)
 @printf("Step 1 Residual: %.2e, Mean ψ: %.6f\n", res_psi, mean(psi.values))
 
@@ -82,8 +82,8 @@ phi_eqn = (
     ==
     Source(psi_as_source)
 ) → ScalarEquation(phi, BCs.phi)
-@reset phi_eqn.preconditioner = set_preconditioner(solvers.phi.preconditioner, phi_eqn)
-@reset phi_eqn.solver = XCALibre._workspace(solvers.phi.solver, XCALibre._b(phi_eqn))
+@reset phi_eqn.preconditioner = set_preconditioner(solvers.phi, phi_eqn)
+@reset phi_eqn.solver = XCALibre._workspace(solvers.phi, phi_eqn)
 res_phi = solve_equation!(phi_eqn, phi, BCs.phi, solvers.phi, config)
 @printf("Step 2 Residual: %.2e, Mean ϕ: %.6f\n", res_phi, mean(phi.values))
 

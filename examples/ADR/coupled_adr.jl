@@ -111,10 +111,10 @@ C2_eqn = (
 ) → ScalarEquation(C2, BCs.C2)
 
 # Initialise solvers
-@reset C1_eqn.preconditioner = set_preconditioner(solvers.C.preconditioner, C1_eqn)
-@reset C1_eqn.solver = XCALibre._workspace(solvers.C.solver, XCALibre._b(C1_eqn))
-@reset C2_eqn.preconditioner = set_preconditioner(solvers.C.preconditioner, C2_eqn)
-@reset C2_eqn.solver = XCALibre._workspace(solvers.C.solver, XCALibre._b(C2_eqn))
+@reset C1_eqn.preconditioner = set_preconditioner(solvers.C, C1_eqn)
+@reset C1_eqn.solver = XCALibre._workspace(solvers.C, C1_eqn)
+@reset C2_eqn.preconditioner = set_preconditioner(solvers.C, C2_eqn)
+@reset C2_eqn.solver = XCALibre._workspace(solvers.C, C2_eqn)
 
 @info "Solving Coupled ADR..."
 for i in 1:runtime.iterations
