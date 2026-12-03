@@ -8,18 +8,10 @@ XCALibre users:
 - `stokes_incomp_bend.jl`: imported OpenFOAM bend-mesh Stokes example.
 - `maxwell_incomp_channel.jl`: pressure-plus-stress Maxwell prototype.
 - `oldroyd_incomp_channel.jl`: pressure-plus-stress Oldroyd-B prototype.
+- `oldroyd_startup_shear.jl`: coupled Oldroyd-B, exact start-up of simple shear.
+- `oldroyd_lid_cavity.jl`: coupled Oldroyd-B in a lid-driven cavity, against published values.
+- `oldroyd_common.jl`: the coupled Oldroyd-B time loop of these two.
 - `kv_incomp_channel.jl`: Kelvin-Voigt history prototype.
 - `maxwell_objective_rates_channel.jl`: objective-rate comparison prototype.
 - `branch_practical_up.jl`: practical `(u,p,tau)` formulation sketch.
 - `branch_experimental_usigma.jl`: total-stress formulation sketch.
-
-The detailed paper-specific benchmark and audit scripts have been moved to:
-
-```text
-/Volumes/OpenFOAM/mixed_viscoelasticity/xcalibre/benchmarks
-```
-
-Use that folder for GMRTFoam/MFEM/OpenFOAM comparison work.  The current strict
-cross-code gate there is Newtonian Stokes on a common OpenFOAM mesh; the
-stress-coupled Maxwell/Oldroyd-B scripts remain diagnostic until the
-Newtonian-equivalent stress-field audit is green.

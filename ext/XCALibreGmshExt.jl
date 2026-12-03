@@ -1,22 +1,12 @@
-module Gmsh
+module XCALibreGmshExt
 
-export Gmsh2D_mesh, Gmsh3D_mesh
-
+# Converts the active model of the Gmsh API to XCALibre meshes, with the connectivity code of the UNV readers
+import XCALibre: Gmsh2D_mesh, Gmsh3D_mesh
 import Gmsh: gmsh
 using StaticArrays
-using XCALibre.Mesh: Mesh2, Mesh3
 using XCALibre.UNV2
 using XCALibre.UNV3
 
-# This module provides direct conversion from the Gmsh API to XCALibre mesh types.
-# It leverages the connectivity building logic from the UNV modules to avoid duplication.
-
-"""
-    Gmsh2D_mesh(; scale=1, integer_type=Int64, float_type=Float64) -> Mesh2
-
-Directly convert the active Gmsh model mesh into XCALibre.jl Mesh2 format.
-Bypasses intermediate file formats (UNV/MSH).
-"""
 function Gmsh2D_mesh(; scale=1, integer_type=Int64, float_type=Float64)
     TI = integer_type
     TF = float_type
@@ -107,12 +97,6 @@ function Gmsh2D_mesh(; scale=1, integer_type=Int64, float_type=Float64)
     return mesh_final
 end
 
-"""
-    Gmsh3D_mesh(; scale=1, integer_type=Int64, float_type=Float64) -> Mesh3
-
-Directly convert the active Gmsh model mesh into XCALibre.jl Mesh3 format.
-Bypasses intermediate file formats (UNV/MSH).
-"""
 function Gmsh3D_mesh(; scale=1, integer_type=Int64, float_type=Float64)
     I = integer_type
     F = float_type

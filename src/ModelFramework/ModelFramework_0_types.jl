@@ -7,8 +7,8 @@ export spindex, spindex_csc
 # PDE operator layer
 export OperatorTemplate, PDEOperator, ScaledFlux, TimeTerm, NonLinearSi
 export NonlinearMap, NonlinearOperator, NonlinearOperatorTemplate, AffineOperator, map_operator
-export Biharmonic, GradDiv, ScalarGrad, VectorDiv, _get_flux
-export MonolithicSystem, field_rows, nzadd!, extended_sparse_matrix_connectivity
+export GradDiv, ScalarGrad, VectorDiv, _get_flux
+export MonolithicSystem, field_rows, nzadd!
 
 # ABSTRACT TYPES 
 
@@ -191,19 +191,6 @@ function Adapt.adapt_structure(to, itp::NonLinearSi{Fun}) where {Fun}
     NonLinearSi{Fun}(itp.func)
 end
 
-# Higher-order operator type tag (4th-order biharmonic: Δ²ϕ)
-struct Biharmonic{T} end
-function Adapt.adapt_structure(to, itp::Biharmonic{T}) where {T}
-    Biharmonic{T}()
-end
-
-Biharmonic{T}(flux) where T = OperatorTemplate(
-    flux, 1, Biharmonic{T}()
-)
-Biharmonic{T}(flux, phi) where T = Operator(
-    flux, phi, 1, Biharmonic{T}()
-)
-
 # ---------------------------------------------------------------------------
 # GradDiv{T, I_ROW, J_COL}
 #
@@ -349,17 +336,13 @@ _extend_matrix(BC, mesh, i, j) = begin
 end
 
 # ScalarEquation(mesh::AbstractMesh) = begin
-ScalarEquation(phi::ScalarField, BCs; extended=false) = begin
+ScalarEquation(phi::ScalarField, BCs) = begin
     mesh = phi.mesh
     nCells = length(mesh.cells)
     Tf = _get_float(mesh)
     mesh_temp = adapt(CPU(), mesh) # WARNING: Temp solution
 
-    if extended
-        i, j, v = extended_sparse_matrix_connectivity(mesh_temp)
-    else
-        i, j, v = sparse_matrix_connectivity(mesh_temp)
-    end
+    i, j, v = sparse_matrix_connectivity(mesh_temp)
 
     i, j = extend_matrix(mesh, BCs, i, j)
     _check_index_capacity(eltype(i), length(j) + 1, "the matrix entry count")
@@ -549,40 +532,4 @@ end
 @inline function nzadd!(A::SparseMatricesCSR.SparseMatrixCSR, i::Integer, j::Integer, val)
     idx = spindex(A.rowptr, A.colval, i, j)
     A.nzval[idx] += val
-end
-
-# Extended sparse matrix connectivity (2nd-degree neighbours)
-# Returns (i, j, v) triplets including neighbour-of-neighbour entries.
-# Used for high-order operators (e.g. Biharmonic) that require a wider stencil.
-function extended_sparse_matrix_connectivity(mesh::AbstractMesh)
-    (; cells, cell_neighbours) = mesh
-    nCells = length(cells)
-    TI = _get_int(mesh)
-    TF = _get_float(mesh)
-    # Build 2nd-degree stencil: for each cell cID, collect all cells reachable
-    # within 2 face-neighbour hops.
-    i = TI[]
-    j = TI[]
-    for cID in 1:nCells
-        # Degree-1 neighbours (direct face neighbours + self)
-        nbrs1 = Set{TI}([cID])
-        cell = cells[cID]
-        for fi in cell.faces_range
-            push!(nbrs1, cell_neighbours[fi])
-        end
-        # Degree-2 neighbours (face neighbours of degree-1 neighbours)
-        nbrs2 = copy(nbrs1)
-        for nb in nbrs1
-            cell_nb = cells[nb]
-            for fi in cell_nb.faces_range
-                push!(nbrs2, cell_neighbours[fi])
-            end
-        end
-        for nb in nbrs2
-            push!(i, cID)
-            push!(j, nb)
-        end
-    end
-    v = zeros(TF, length(i))
-    return i, j, v
 end

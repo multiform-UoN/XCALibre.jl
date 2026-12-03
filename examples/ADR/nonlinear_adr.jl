@@ -81,22 +81,11 @@ L_C = ((
 
 C_eqn = L_C(C)
 
-@info "Solving scalar transport with Newton-linearised NonLinearRobin BC..."
-last_res = Ref(Inf)
-for iter in 1:50
-    # NonLinearRobin is linearised outside the boundary kernel. This keeps the
-    # nonlinear BC visible without rebuilding solver/preconditioner plumbing by hand.
-    C_bcs, linear_eqn, _ = linearize_physics(BCs.C, C_eqn)
-    iter_res = solve_equation!(linear_eqn, C, C_bcs, solvers.C, config)
-    last_res[] = iter_res
-
-    if iter % 10 == 0 || iter_res < solvers.C.convergence
-        @printf("Iteration %d, C residual %.2e\n", iter, iter_res)
-    end
-    iter_res < solvers.C.convergence && break
-end
+@info "Solving scalar transport by Newton's method with a NonLinearRobin condition..."
+result = newton_solve!(MonolithicSystem([C_eqn], [C]), config; newton=Newton(tol=solvers.C.convergence, verbose=true),
+    preconditioner=BlockJacobi())
 
 wall_mean = mean(C.values[mesh_dev.boundary_cellsID[BCs.C[2].IDs_range]])
-@printf("NonLinearRobin ADR: final residual=%.2e, wall mean C=%.4f\n", last_res[], wall_mean)
+@printf("NonLinearRobin ADR: final residual=%.2e, wall mean C=%.4f\n", result.residuals[end], wall_mean)
 
 @info "Non-linear ADR example completed!"

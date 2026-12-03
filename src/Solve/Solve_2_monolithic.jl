@@ -146,19 +146,24 @@ end
 
 # scales rows, then columns, of (A, b) to unit absolute sum; returns the column scale
 function _equilibrate!(eqn::MonolithicEquation, sys, config)
-    is_distributed_mesh(sys.phi_list[1].mesh) && throw(ArgumentError(
-        "equilibrate=true is not available on distributed meshes, where PETSc scales the rows"))
     (; A, b) = eqn
+    mesh = sys.phi_list[1].mesh
     (; backend, workgroup) = config.hardware
     rowptr, colval, nzval = _rowptr(A), _colval(A), _nzval(A)
     scale = fill!(similar(b), zero(eltype(b)))
     n = length(b)
-    _sized(_scale_rows_and_sum!, backend, workgroup, n)(rowptr, colval, nzval, b, scale)
+    owned = sys.n_vars*n_owned_cells(mesh) # ghost rows are incomplete; their owners scale and sum them
+    _sized(_scale_rows_and_sum!, backend, workgroup, owned)(rowptr, colval, nzval, b, scale)
+    KernelAbstractions.synchronize(backend)
+    _sum_over_ranks!(scale, sys, mesh, config)
     scale .= ifelse.(scale .> eps(eltype(b)), inv.(scale), one(eltype(b)))
     _sized(_scale_columns!, backend, workgroup, n)(rowptr, colval, nzval, scale)
     KernelAbstractions.synchronize(backend)
     return scale
 end
+
+# distributed meshes add the contributions of the other ranks to the column sums
+_sum_over_ranks!(x, sys, mesh, config) = x
 
 @kernel function _scale_rows_and_sum!(rowptr, colval, nzval::AbstractArray{F}, b, column_sum) where {F}
     row = @index(Global)

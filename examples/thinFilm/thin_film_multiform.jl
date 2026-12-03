@@ -1,176 +1,76 @@
-using XCALibre
-using LinearAlgebra
-using Accessors
-using Printf
-using Statistics
-
-# ==============================================================================
-# TUTORIAL: Generic Thin-Film Solver (Multiform ThinFilm Framework)
-# ==============================================================================
-# This script implements a modular thin-film framework in XCALibre.jl,
-# mimicking the 'thinFilmResearchFoam' strategy from multiformFoam.
+# Thin film levelled by surface tension, with a mobility model and a coupled biomass
 #
-# Mathematical Model:
-# 1. Height Evolution: ∂h/∂t + ∇ ⋅ J = S_h
-# 2. Flux: J = -M(h) ∇p
-# 3. Pressure: p = -γ ∇²h + Π(h) + σ_a(b)
+#   ∂h/∂t = ∇·(M(h) ∇p),    p = -γ Δh + Π(h) - σ(b),    ∂b/∂t = Db Δb
 #
-# Features:
-# - Split 4th-order equation into two coupled 2nd-order equations (h and p).
-# - Non-linear mobility models (Viscous h³/3μ, Darcy h).
-# - Coupling to a biomass field (b).
-# - Outer loops (PIMPLE-style) for non-linear convergence.
-# ==============================================================================
+# h and p are one monolithic system, so the fourth-order term is implicit. The mobility on the faces and Π(h)
+# are updated in a few outer iterations. Run without Π and b, a small perturbation cos(kx) of a flat film must
+# decay at the rate γ M k⁴, which is checked first.
 
-# 1. Configuration & Mesh
-# ------------------------------------------------------------------------------
-grids_dir = pkgdir(XCALibre, "examples/0_GRIDS")
-mesh = UNV2D_mesh(joinpath(grids_dir, "quad40.unv"), scale=0.01) # 10cm domain
+using XCALibre, Printf
 
-backend = CPU(); workgroup=1024; activate_multithread(backend)
-hardware = Hardware(backend=backend, workgroup=workgroup)
-mesh_dev = adapt(backend, mesh)
+mobility = (viscous=(h, μ) -> h^3/(3μ), darcy=(h, μ) -> h/μ)
 
-# 2. Physics & Model Selection
-# ------------------------------------------------------------------------------
-# Choose your model: :viscous (h³/3μ) or :darcy (Kh/μ)
-model_type = :viscous
-
-gamma = 0.001       # Surface tension coefficient
-mu = 1.0            # Viscosity
-Db = 1e-4           # Biomass diffusion
-
-# Mechanical Pressure Π(h) - e.g., disjoining pressure or effective stress
-disjoining_pressure(h) = 1e-4 / (h^3 + 1e-6) # Example: vdW attractive-repulsive
-
-# Active Forcing σ_a(b)
-active_stress(b) = 0.5 * b
-
-# 3. Boundary Conditions
-# ------------------------------------------------------------------------------
-# Periodic or Symmetry is common for thin films.
-# Here we use Zerogradient for a bounded container.
-BCs = assign(
-    (
-        h = [Zerogradient(b.name) for b in mesh.boundaries],
-        p = [Zerogradient(b.name) for b in mesh.boundaries],
-        b = [Zerogradient(b.name) for b in mesh.boundaries]
-    ),
-    region=mesh_dev
-)
-
-schemes = (
-    h = Schemes(time=Euler, laplacian=Linear),
-    p = Schemes(laplacian=Linear),
-    b = Schemes(time=Euler, laplacian=Linear)
-)
-
-solvers = (
-    h = SolverSetup(solver=Bicgstab(), preconditioner=Jacobi(), convergence=1e-8, relax=0.8),
-    p = SolverSetup(solver=Gmres(), preconditioner=Jacobi(), convergence=1e-8, relax=1.0),
-    b = SolverSetup(solver=Bicgstab(), preconditioner=Jacobi(), convergence=1e-8, relax=1.0)
-)
-
-config = Configuration(solvers=solvers, schemes=schemes, runtime=Runtime(iterations=100, write_interval=10, time_step=0.01), hardware=hardware, boundaries=BCs)
-
-# 4. Field Initialisation
-# ------------------------------------------------------------------------------
-h = ScalarField(mesh_dev); initialise!(h, 0.1) # Initial film height 1mm
-p = ScalarField(mesh_dev); initialise!(p, 0.0)
-b = ScalarField(mesh_dev); initialise!(b, 0.0)
-
-# Add a small perturbation to h to trigger instabilities
-h.values .+= 0.001 .* rand(length(h.values))
-
-# 5. Solver Loop (Time Stepping + Outer Loops)
-# ------------------------------------------------------------------------------
-# This loop implements a PIMPLE-style strategy to resolve the non-linear
-# coupling between height (h), pressure (p), and biomass (b).
-#
-# Steps within each time step:
-# 1. Solve the Biomass transport equation (decoupled).
-# 2. Iterate 'n_outer' times to converge the (h, p) coupling:
-#    a. Update mobility M(h) based on current height.
-#    b. Solve the Height evolution equation (h).
-#       Implicit 4th-order surface tension is handled via the Biharmonic operator.
-# ==============================================================================
-
-dt = config.runtime.dt
-n_steps = 50
-n_outer = 3 # Outer iterations per time step
-
-@info "Starting Thin-Film Simulation ($model_type model)..."
-for t_step in 1:n_steps
-    h_prev = ScalarField(mesh_dev); h_prev.values .= h.values
-    b_prev = ScalarField(mesh_dev); b_prev.values .= b.values
-
-    # 1. Update Biomass (Decoupled transport update)
-    # --------------------------------------------------------------------------
-    L_b = ((
-          Time{Euler}()
-        - Laplacian{Linear}(ConstantScalar(Db))
-        ==
-        Source(0.0)
-    ) → BCs.b) → solvers.b
-
-    b_eqn = L_b(b)
-    @reset b_eqn.preconditioner = set_preconditioner(solvers.b, b_eqn)
-    @reset b_eqn.solver = XCALibre._workspace(solvers.b, b_eqn)
-
-    solve_equation!(b_eqn, config)
-
-    # 2. Outer Loops for (h, p) Coupling
-    # --------------------------------------------------------------------------
-    for outer in 1:n_outer
-        # Calculate Mobility M(h) based on the latest height
-        M_field = ScalarField(mesh_dev)
-        if model_type == :viscous
-            M_field.values .= (h.values.^3) ./ (3.0 * mu)
-        else # :darcy
-            M_field.values .= h.values .* (1.0 / mu)
+# film step: h and p at the new time from h_old, with `Π` and `active` stress fields, outer iterations
+function film_step!(h, p, h_old, M, Π, active, γ, dt, BCs, config, outer)
+    mesh = h.mesh
+    Mf, source = FaceScalarField(mesh), ScalarField(mesh)
+    storage, old, c = ConstantScalar(1/dt), ScalarField(mesh), ConstantScalar(1.0)
+    old.values .= h_old ./ dt
+    for _ in 1:outer
+        M_cells = M.(h.values)
+        for fID in eachindex(Mf.values)
+            a, b = mesh.faces[fID].ownerCells
+            Mf.values[fID] = (M_cells[a] + M_cells[b])/2 # boundary faces have the same owner twice
         end
-
-        # Interpolate mobility to faces for the Laplacian operator
-        M_face = FaceScalarField(mesh_dev)
-        for fID in eachindex(M_face.values)
-            oc = mesh_dev.faces[fID].ownerCells
-            M_face.values[fID] = length(oc) > 1 ?
-                0.5 * (M_field.values[oc[1]] + M_field.values[oc[2]]) :
-                M_field.values[oc[1]]
-        end
-
-        # 2b. Solve Height Evolution h
-        # ----------------------------------------------------------------------
-        # PDE: ∂h/∂t - ∇ ⋅ (M ∇p) + γ ∇²h_implicit = 0
-        #
-        # We use the Biharmonic operator to treat the surface tension implicitly.
-        # This provides significant numerical stability, allowing for much larger
-        # time steps than traditional explicit treatments.
-
-        # Abstract PDE def -> BCs -> apply to field (reusable pattern)
-        pde_h = (
-              Time{Euler}()
-            + Biharmonic{Linear}(ConstantScalar(gamma * mean(M_field.values))) # Implicit surface tension
-            - Laplacian{Linear}(M_face, p) # cross to p
-            ==
-            Source(0.0)
-        )
-        L = pde_h → BCs.h
-        h_eqn = L(h)
-        @reset h_eqn.setup = solvers.h
-        @reset h_eqn.preconditioner = set_preconditioner(solvers.h, h_eqn)
-        @reset h_eqn.solver = XCALibre._workspace(solvers.h, h_eqn)
-
-        res_h = solve_equation!(h_eqn, config)
-
-        # Note: Pressure (p) would be updated here based on h (Π(h) etc.)
-        # p.values .= ... (simplified logic for this demonstration)
-
-        if outer == n_outer
-            @printf("Step %d, Outer %d: Res h = %.2e, Mean h = %.4f\n",
-                    t_step, outer, res_h, mean(h.values))
-        end
+        source.values .= Π.(h.values) .- active.values
+        mass = (Si(storage, h) - Laplacian{Linear}(Mf, p) == Source(old)) → ScalarEquation(h, BCs.h)
+        capillarity = (Si(c, p) + Laplacian{Linear}(ConstantScalar(γ), h) == Source(source)) → ScalarEquation(p, BCs.p)
+        solve_monolithic!(MonolithicSystem([mass, capillarity], [h, p]), config; preconditioner=BlockJacobi(),
+            rtol=1e-12)
     end
 end
 
-@info "Thin-Film Simulation Completed!"
+mesh = UNV2D_mesh(joinpath(pkgdir(XCALibre, "examples/0_GRIDS"), "quad40.unv"), scale=0.001) # unit square
+natural = [Zerogradient(b.name) for b in mesh.boundaries]
+BCs = assign(region=mesh, (h=natural, p=natural, b=natural))
+setup = SolverSetup(solver=Gmres(), preconditioner=Jacobi(), convergence=1e-10, relax=1.0)
+config(dt) = Configuration(solvers=(h=setup, b=setup), schemes=(h=Schemes(), p=Schemes(), b=Schemes()),
+    runtime=Runtime(iterations=1, time_step=dt, write_interval=-1),
+    hardware=Hardware(backend=CPU(), workgroup=1024), boundaries=BCs)
+
+# 1. Verification: decay of h = 0.1 + 1e-4 cos(πx), M constant to first order
+γ, μ, h0, k = 1.0, 1.0, 0.1, π
+M = h -> mobility.viscous(h, μ)
+rate = γ*M(h0)*k^4
+dt = 0.02/rate
+h, p, zero_stress = (ScalarField(mesh) for _ in 1:3)
+shape = [cos(k*c.centre[1]) for c in mesh.cells]
+h.values .= h0 .+ 1e-4 .* shape
+amplitude() = 2sum((h.values .- h0) .* shape)/length(shape)
+a0 = amplitude()
+for _ in 1:50
+    film_step!(h, p, copy(h.values), M, h -> 0.0, zero_stress, γ, dt, BCs, config(dt), 2)
+end
+@printf("decay rate of a perturbation: %.4f, backward Euler gives %.4f and γMk⁴ is %.4f\n",
+    -log(amplitude()/a0)/(50dt), log(1 + rate*dt)/dt, rate)
+
+# 2. Film on a biomass layer with disjoining pressure
+model = mobility.viscous # or mobility.darcy
+γ, Db, dt = 1e-3, 1e-4, 0.01
+Π(h) = 1e-4/(h^3 + 1e-6)
+σ(b) = 0.5b
+h.values .= 0.1 .+ 0.001 .* [cospi(3c.centre[1])*cospi(2c.centre[2]) for c in mesh.cells]
+p.values .= 0.0
+b, active = ScalarField(mesh), ScalarField(mesh)
+b.values .= [0.01exp(-40*((c.centre[1] - 0.5)^2 + (c.centre[2] - 0.5)^2)) for c in mesh.cells]
+b_eqn = (Time{Euler}(b) - Laplacian{Linear}(ConstantScalar(Db), b) == Source(0.0)) → ScalarEquation(b, BCs.b)
+biomass = MonolithicSystem([b_eqn], [b])
+volume() = sum(h.values .* mesh.cell_volume)
+v0 = volume()
+for step in 1:50
+    solve_monolithic!(biomass, config(dt); time=step*dt, preconditioner=BlockJacobi())
+    active.values .= σ.(b.values)
+    film_step!(h, p, copy(h.values), h -> model(h, μ), Π, active, γ, dt, BCs, config(dt), 3)
+    step % 10 == 0 && @printf("step %2d: h in [%.5f, %.5f], relative volume change %.1e\n",
+        step, extrema(h.values)..., volume()/v0 - 1)
+end

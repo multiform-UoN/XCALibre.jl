@@ -374,19 +374,6 @@ end
     return ac * term.jacobian[cID], b - ac * term.offset[cID]
 end
 
-# BIHARMONIC. Orthogonal-mesh stencil: area/delta^2, no non-orthogonal correction.
-@inline function scheme!(
-    term::Operator{F,P,I,Biharmonic{T}},
-    nzval_array, cells, faces, nID, ns, cIndex, nIndex, fID, prev, runtime
-    ) where {F,P,I,T}
-    coeff = term.flux[fID] * faces.area[fID] / faces.delta[fID]
-    ac = coeff / faces.delta[fID]
-    return ac, -ac
-end
-@inline scheme_source!(
-    term::Operator{F,P,I,Biharmonic{T}}, cells, cID, cIndex, prev, runtime, rho_prev
-    ) where {F,P,I,T} = (0.0, 0.0)
-
 # GRADDIV. Two-point elastic coupling: sign * flux * e[J] * (A n)[I] / delta.
 @inline function scheme!(
     term::Operator{F,P,I,GradDiv{T,I_ROW,J_COL}},

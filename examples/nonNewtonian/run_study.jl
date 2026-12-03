@@ -4,7 +4,7 @@
 println("Running Viscoelastic Stability Study")
 
 function run_case(script_name, args...)
-    cmd = `julia --project=/Volumes/OpenFOAM/XCALibre.jl /Volumes/OpenFOAM/XCALibre.jl/examples/nonNewtonian/$script_name $args`
+    cmd = `$(Base.julia_cmd()) --project=$(Base.active_project()) $(joinpath(@__DIR__, script_name)) $args`
     println("--------------------------------------------------")
     println("Running: ", cmd)
     try

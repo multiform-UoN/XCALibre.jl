@@ -99,7 +99,6 @@ function newton_solve!(
 )
     mesh = sys.phi_list[1].mesh
     bcs_list = _bcs_list(sys, bcs_list)
-    _check_newton_bcs(mesh, bcs_list)
     setup = _monolithic_setup(sys, config; preconditioner, use_preconditioner, itmax, atol, rtol)
     _sync_fields!(sys, config)
     previous = old_levels(sys)
@@ -151,11 +150,6 @@ function newton_solve!(
     end
     return (converged=done(), iterations=length(residuals), residuals, linear_iterations)
 end
-
-# a NonLinearRobin patch is linearised about its average, which differs between ranks
-_check_newton_bcs(mesh, bcs_list) = is_distributed_mesh(mesh) &&
-    any(BC -> BC isa NonLinearRobin, Iterators.flatten(bcs_list)) && throw(ArgumentError(
-        "NonLinearRobin is not supported on distributed meshes"))
 
 # On a Laplacian, Extrapolated puts the owner value in b, so A is not the Jacobian of its (zero) flux;
 # Zerogradient has the same flux, and the same coefficients in every other operator

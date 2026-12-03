@@ -67,11 +67,13 @@ end
         @test matches(fields, stokes_ref; tol=1e-6)
         @test its < 200
     end
-    for approximation in (:mass, :rowsum)
-        @test_throws ArgumentError stokes(dm, p -> SchurSplit(p; approximation, viscosity=1.0); h2)
+    for approximation in (:mass, :rowsum, :auto)
+        fields, its, solved = stokes(dm, p -> SchurSplit(p; approximation, viscosity=1.0); h2)
+        rank == 0 && @info "distributed Stokes" approximation its
+        @test solved && its < 60
+        @test matches(fields, stokes_ref; tol=1e-6)
     end
     @test !stokes(dm, p -> BlockJacobi(); h2, itmax=3)[3] # an unconverged solve is reported
-    @test_throws ArgumentError stokes(dm, p -> BlockJacobi(); h2=0.0)
     # no block weaker than its coupling: every rank refuses to guess the constraint field
     @test_throws ArgumentError stokes(dm, p -> SchurSplit(); h2)
 end
@@ -84,6 +86,47 @@ end
         # the residual is global: the same on every rank
         rnorm = results[1].residuals[2]
         @test rnorm == MPI.bcast(rnorm, comm; root=0)
+    end
+end
+
+# simply supported plate Δ²φ = f as φ, w = -Δφ: no φ in the first equation, so its diagonal block is zero
+function plate(mesh, pc)
+    phi, w = ScalarField(mesh), ScalarField(mesh)
+    walls = [Dirichlet(s, 0.0) for s in W]
+    BCs = assign(region=mesh, (phi=walls, w=walls))
+    c = ConstantScalar(1.0)
+    eq_phi = (-Laplacian{Linear}(c, w) == Source(c)) → ScalarEquation(phi, BCs.phi)
+    eq_w = (Si(c, w) + Laplacian{Linear}(c, phi) == Source(0.0)) → ScalarEquation(w, BCs.w)
+    out = solve_monolithic!(MonolithicSystem([eq_phi, eq_w], [phi, w]), [BCs.phi, BCs.w], config_for(BCs);
+        preconditioner=pc(phi), rtol=1e-11, diagnostics=true)
+    (phi, w), out.linear[end]
+end
+
+# nonlinear flux condition on one wall and strongly coupled rows of very different magnitude: about 200 GMRES
+# iterations, which stall if the Krylov basis is restarted early or the residual is not preconditioned
+function radiating(mesh; equilibrate)
+    a, b = ScalarField(mesh), ScalarField(mesh)
+    initialise!(a, 1.0); initialise!(b, 1.0)
+    walls = [Dirichlet(:inlet, 1.0), Dirichlet(:outlet, 2.0), Zerogradient(:top)]
+    BCs = assign(region=mesh, (a=[walls..., NonLinearRobin(:bottom, T -> -0.2*T^4)], b=[walls..., Zerogradient(:bottom)]))
+    c, big = ConstantScalar(1.0), ConstantScalar(1e6)
+    eq_a = (-Laplacian{Linear}(c, a) + Si(c, b) == Source(0.0)) → ScalarEquation(a, BCs.a)
+    eq_b = (-Laplacian{Linear}(big, b) + Si(big, a) == Source(0.0)) → ScalarEquation(b, BCs.b)
+    result = newton_solve!(MonolithicSystem([eq_a, eq_b], [a, b]), [BCs.a, BCs.b], config_for(BCs); equilibrate,
+        newton=Newton(tol=0.0, rtol=1e-11, step=Backtracking()), preconditioner=BlockJacobi(), rtol=1e-10)
+    (a, b), result
+end
+
+plate_ref = serial(() -> plate(gmesh, phi -> SchurSplit(phi))[1])
+radiating_ref = serial(() -> radiating(gmesh; equilibrate=false)[1])
+@testset "distributed zero diagonals, NonLinearRobin and equilibration (rank $rank)" begin
+    fields, stats = plate(dm, phi -> SchurSplit(phi))
+    @test stats.solved && stats.iterations <= 5 # the Schur complement is exact
+    @test matches(fields, plate_ref; tol=1e-7)
+    for equilibrate in (false, true)
+        fields, result = radiating(dm; equilibrate)
+        @test result.converged && maximum(result.linear_iterations) < 250
+        @test matches(fields, radiating_ref; tol=1e-6)
     end
 end
 

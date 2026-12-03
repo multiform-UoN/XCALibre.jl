@@ -126,12 +126,12 @@ Mitigation:
 
 #### 5. Mandatory scientific dependencies enlarge the core
 
-Gmsh, ForwardDiff and Enzyme are direct dependencies even though many CFD
+ForwardDiff and Enzyme are direct dependencies even though many CFD
 users do not need them. This increases installation and compilation burden
 and may conflict with upstream's lean GPU philosophy.
 
 Mitigation:
-- Move Gmsh conversion into a Julia package extension/weak dependency.
+- Gmsh is a package extension (`using Gmsh` loads `Gmsh2D_mesh`/`Gmsh3D_mesh`).
 - Make ForwardDiff and Enzyme optional AD backends.
 - Retain analytic derivatives as the dependency-free nonlinear contract.
 
@@ -317,7 +317,7 @@ performance-competitive.
    available for preconditioning?
 7. Which features must be GPU-ready before merge, and which may initially be
    explicitly CPU-only?
-8. Would he accept Gmsh, ForwardDiff and Enzyme as optional package
+8. Would he accept ForwardDiff and Enzyme as optional package
    extensions?
 9. Should experimental block and nonlinear solvers live in the main package,
    an experimental namespace, or a companion package?
@@ -340,7 +340,7 @@ performance-competitive.
 - `NonLinearSi(func)` — nonlinear implicit source, linearised per cell
 - `NonlinearOperator` — wraps any differential operator (Laplacian, Divergence) with a nonlinear map
 - `NonlinearOperatorTemplate` — field-free nonlinear template for PDEOperator DSL
-- `NonLinearRobin` — nonlinear boundary condition, linearised at each outer iteration
+- `NonLinearRobin` — nonlinear boundary condition, linearised face by face at each outer iteration
 - `linearize_physics(BCs, eqn)` — full Newton pre-pass via ForwardDiff (Enzyme optional)
 - `newton_solve!(L, phi, config)` — self-contained Newton loop with convergence history
 - `Newton(...)`, `Continuation(...)` — typed controls with `FullStep`, `Damped` and `Backtracking` steps
@@ -365,9 +365,8 @@ performance-competitive.
 - `explicit_residual!(r, eqn, phi, config)` — matrix-free residual kernel (Phase 5 foundation)
 
 ### Higher-Order Operators
-- `Biharmonic{T}` — 4th-order operator (Δ²ϕ) with extended stencil support
-- `extended_sparse_matrix_connectivity` — 2nd-degree neighbour stencil for wide-stencil operators
-- Examples: `biharmonic_operator.jl`, `cahn_hilliard_scalar.jl`
+- Fourth-order terms are coupled pairs of second-order equations (`w = -Δϕ`) in a `MonolithicSystem`
+- Examples: `biharmonic_plate.jl`, `thin_film_multiform.jl`, `cahn_hilliard_scalar.jl`
 
 ### GradDiv Operator (replaces gradient transpose)
 - `GradDiv{T,I,J}(flux)` — implicit two-point FVM operator for the (I,J) block of `(μ+λ)∇(∇·U)`
@@ -377,7 +376,7 @@ performance-competitive.
 
 ### Robin and NonLinear Robin Boundary Conditions
 - `Robin(:patch, a=..., b=..., value=...)` — generalised `a·ϕ + b·∂ₙϕ = c`
-- `NonLinearRobin` — nonlinear Robin, linearised each outer iteration
+- `NonLinearRobin` — nonlinear Robin, linearised face by face each outer iteration
 - Tests: `unit_test_robin.jl`
 
 ### Periodic BC with Rotational Transform
@@ -388,7 +387,7 @@ performance-competitive.
 - Examples: `homogenisationFoam.jl`, `permeability_tensor_2d/3d.jl`, `optimise_dispersivity.jl`
 
 ### Additional Examples
-- Thin-film: viscous (`thin_film_shallow_water.jl`), Darcy (`thin_film_darcy.jl`), coupled (`thin_film_multiform.jl`)
+- Thin-film: viscous or Darcy mobility (`thin_film_multiform.jl`), Newton (`thin_film_coupled_newton.jl`)
 - Phase field: Cahn-Hilliard scalar and monolithic, biharmonic demo
 - Linear elastic: 1-field bar stretch, 2-field monolithic uniaxial
 
@@ -486,9 +485,9 @@ performance-competitive.
 - Assembled CSR path — `SparseMatricesCSR` on GPU is supported by `CUDA.jl` via `CUSPARSE`
 
 #### CPU-only (explicit design choice or technical blocker)
-- `linearize_physics` — ForwardDiff on CPU arrays; `_assert_cpu_linearization` throws if backend ≠ CPU
+- `linearize_physics` with `ad_backend=:enzyme` — ForwardDiff and analytic derivatives run in kernels on any backend
 - `Discretise_7_boundary_actions.jl` — `SparseMatrixCSC` row surgery, `Vector{AbstractBoundaryAction}` dynamic dispatch; documented CPU-only
-- Sparse LU blocks (`BlockJacobi()`, `SchurSplit(p)`) — use `AMG(...)` blocks on a device; `NonLinearRobin` patch averages
+- Sparse LU blocks (`BlockJacobi()`, `SchurSplit(p)`) — use `AMG(...)` blocks on a device
 
 #### GPU-dangerous abstractions (need redesign before GPU port)
 - `Vector{<:AbstractBoundaryAction}` in `apply_boundary_actions!` — runtime polymorphism kills GPU dispatch
@@ -502,10 +501,6 @@ performance-competitive.
 4. **(Near)** Diagonal preconditioner: kernel that accumulates `Σ D_f` per cell — avoids `linearize_physics` entirely for Jacobi preconditioning.
 5. **(Medium)** BC JVP for `NonLinearRobin`: scalar FD or `Enzyme.autodiff` per face; allocation-free, device-safe (Prototype D documents the extension path).
 6. **(Long)** Assembled GPU Jacobian: Enzyme device-side AD through `@kernel` functions, or CPU-compute J then `adapt(backend, J)`. Required only for ILU/block preconditioners. `linearize_physics` stays CPU-only until this step.
-
-### Non-Orthogonal Correction for Biharmonic
-- Current Biharmonic scheme is orthogonal-mesh only
-- Non-orthogonal correction requires the cross-diffusion term at ∇² level before applying Δ²
 
 ### Poroelasticity Example
 - `examples/linearElastic/biot_consolidation_1d.jl`: Terzaghi 1-D consolidation with fixed-stress split ✓
@@ -552,7 +547,6 @@ Relatively small and independent:
 6. **Example smoke-test metadata** — add a minimal convention that
    identifies fast validated tutorials, longer smoke cases and experimental
    scripts.
-7. `Biharmonic` operator (wait for non-orthogonal correction).
 
 Foundational PRs requiring prior design agreement:
 

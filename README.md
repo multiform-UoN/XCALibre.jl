@@ -199,11 +199,11 @@ u_eqn = (
 
 ### Higher-Order Operators
 
-`Biharmonic{T}` implements the 4th-order operator Δ²ϕ natively in the FVM DSL, enabling Cahn-Hilliard and thin-film phase-field models without operator splitting.
+A fourth-order term is written as a coupled pair of second-order equations, with `w = -Δϕ` as the second field: `κΔ²ϕ` is `-Laplacian{Linear}(κ, w)` together with `Si(1, w) + Laplacian{Linear}(1, ϕ) == Source(0.0)`. It is second-order accurate, takes conditions on ϕ and Δϕ, and runs on GPUs and with MPI like any `MonolithicSystem` (`examples/phaseField/biharmonic_plate.jl`).
 
 ### Robin and Nonlinear Robin Boundary Conditions
 
-Generalised `a·ϕ + b·∂ₙϕ = c` conditions, including a nonlinear variant linearised automatically each outer iteration.
+Generalised `a·ϕ + b·∂ₙϕ = c` conditions, including `NonLinearRobin`, `∂ₙϕ = f(ϕ)` at every face of the patch, which Newton linearises face by face.
 
 ### Split Assembly and Residual API
 
@@ -241,11 +241,14 @@ Volume averaging, permeability tensor computation (2D/3D), and dispersivity opti
 | `ADR/nonlinear_source_adr.jl` | Operator-first ADR with Newton-linearised implicit nonlinear source |
 | `ADR/monolithic_quad_laplacian.jl` | Block-coupled monolithic solve |
 | `linearElastic/linear_elastic_2d.jl` | 2-field monolithic elasticity via GradDiv |
-| `phaseField/cahn_hilliard_monolithic.jl` | Biharmonic + monolithic Cahn-Hilliard |
-| `thinFilm/thin_film_multiform.jl` | Coupled thin-film (viscous + Darcy) |
+| `phaseField/cahn_hilliard_monolithic.jl` | Monolithic Cahn-Hilliard |
+| `phaseField/biharmonic_plate.jl` | Fourth-order problem as a coupled pair |
+| `thinFilm/thin_film_multiform.jl` | Coupled thin-film (viscous or Darcy mobility), checked against its exact decay rate |
+| `homogenisation/permeability_2d_gmsh_mpi.jl` | Coupled Stokes on a Gmsh mesh, serial or `mpiexec` |
 | `homogenisation/permeability_tensor_2d.jl` | Upscaled permeability from pore-scale DNS |
 | `linearElastic/biot_consolidation_1d.jl` | Biot consolidation: elastic MonolithicSystem + transient pressure PDEOperator |
-| `nonNewtonian/benchmarks/straight/stokes_periodic.jl` | Topology-first periodic Stokes assembly |
+| `nonNewtonian/oldroyd_startup_shear.jl` | Coupled Oldroyd-B, exact start-up of shear |
+| `nonNewtonian/oldroyd_lid_cavity.jl` | Coupled Oldroyd-B, lid-driven cavity against published results |
 | `operatorBC/fv_residual_bc_laplacian.jl` | Experimental residual/Jacobian BC action on a real FV operator |
 | `operatorBC/topological_periodic_stokes.jl` | Periodicity as mesh topology, not sparse matrix surgery |
 

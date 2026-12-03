@@ -58,25 +58,6 @@ end
 ModelFramework.NonLinearSi(map::NonlinearMap, phi) =
     Operator(nothing, phi, 1, NonLinearSi{typeof(map)}(map))
 
-# ---------------------------------------------------------------------------
-# linearize_bcs: replace NonLinearRobin BCs with their Newton-linearised Robin
-# ---------------------------------------------------------------------------
-function linearize_bcs(BCs, phi::ScalarField; ad_backend=:forwarddiff)
-    derivative = (map, value) -> _map_derivative(map, value, ad_backend)
-    return Discretise.update_nonlinear_robin(BCs, phi; derivative=derivative)
-end
-
-function linearize_bcs(BCs::NamedTuple, phi::ScalarField; ad_backend=:forwarddiff)
-    derivative = (map, value) -> _map_derivative(map, value, ad_backend)
-    names = propertynames(BCs)
-    updated = map(values(BCs)) do field_bcs
-        field_bcs isa Tuple ?
-            Discretise.update_nonlinear_robin(field_bcs, phi; derivative=derivative) :
-            field_bcs
-    end
-    return NamedTuple{names}(updated)
-end
-
 @inline _map_value(map::NonlinearMap, value) = map.func(value)
 
 # The AD backend is resolved on the host into a type, so the cell kernels below dispatch on it
@@ -131,6 +112,45 @@ end
     end
 end
 
+# conditions of `phi` with every NonLinearRobin replaced by its linearisation at the current fields
+function linearize_bcs(BCs, phi::ScalarField; ad_backend=:forwarddiff)
+    map(BCs) do BC
+        BC isa NonLinearRobin ? _linearise_robin(BC, phi, _ad_backend(ad_backend)) : BC
+    end
+end
+
+function _linearise_robin(BC, phi, ad)
+    (; mesh) = phi
+    backend = _get_backend(mesh)
+    f = BC.value.map
+    _check_device_ad(f, ad, backend)
+    (; start) = BC.IDs_range
+    a, value = (KernelAbstractions.zeros(backend, _get_float(mesh), length(BC.IDs_range)) for _ in 1:2)
+    isempty(a) || _linearise_robin!(backend)(a, value, phi.values, mesh.boundary_cellsID, mesh.faces, start, f, ad;
+        ndrange=length(a))
+    KernelAbstractions.synchronize(backend)
+    Discretise.FaceRobin(BC.ID, (; a, value), BC.IDs_range)
+end
+
+# The face value solves φ = φP + δ f(φ) (scalar Newton iterations), and ∇φ·n = f(φ) is linearised there:
+# the Robin condition then returns that face value at the current φP, so the residual is exact
+@kernel function _linearise_robin!(a, value, phi, boundary_cellsID, faces, start, map, ad)
+    i = @index(Global)
+    @inbounds begin
+        fID = start + i - 1
+        delta, phiP = faces.delta[fID], phi[boundary_cellsID[fID]]
+        phif = phiP
+        for _ in 1:50
+            step = (phif - phiP - delta*_map_value(map, phif))/(one(phif) - delta*_map_derivative(map, phif, ad))
+            phif -= step
+            abs(step) <= 4eps(typeof(phif))*abs(phif) && break
+        end
+        slope = _map_derivative(map, phif, ad)
+        a[i] = -slope
+        value[i] = _map_value(map, phif) - slope*phif
+    end
+end
+
 _linearise_launch(kernel, phi, args...) = begin
     backend = _get_backend(phi.mesh)
     kernel(backend)(args...; ndrange=length(phi.values))
@@ -176,8 +196,8 @@ function linearize_physics(BCs, model_eqn::ModelEquation, other_fields=[]; susp=
     all_vars = [phi, other_fields...]
     var_indices = Dict(objectid(v.values) => k for (k, v) in enumerate(all_vars))
 
-    # 1. Linearise BCs (NonLinearRobin → Robin)
-    new_bcs = linearize_bcs(BCs, phi; ad_backend=ad_backend)
+    # 1. Linearise BCs
+    new_bcs = linearize_bcs(BCs, phi; ad_backend)
 
     # 2. Linearise model terms
     extra_sources = []

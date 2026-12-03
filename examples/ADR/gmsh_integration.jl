@@ -1,13 +1,9 @@
 # =============================================================================
-# TUTORIAL: Gmsh Integration — Direct API vs File Import
+# TUTORIAL: Gmsh Integration through its API
 # =============================================================================
 #
-# This tutorial demonstrates the two ways to bring complex geometries into
-# XCALibre.jl using Gmsh.
-#
-#   Mode A: Direct API Integration (Bypasses intermediate files)
-#   Mode B: Import from existing mesh (e.g. UNV format)
-#
+# Converts a mesh from the Gmsh API to XCALibre without intermediate files.
+# Meshes written by other tools are read with UNV2D_mesh, UNV3D_mesh or FOAM3D_mesh.
 # =============================================================================
 
 using XCALibre
@@ -64,7 +60,7 @@ function run_sim(mesh, mode_name)
     @printf("  Mode %s: Center phi = %.4f (Analytical %.4f)\n", mode_name, phi_center, analytical)
 end
 
-# ── MODE A: Direct Gmsh Integration ──────────────────────────────────────────
+# ── Direct Gmsh Integration ──────────────────────────────────────────
 
 gmsh.initialize()
 gmsh.model.add("disk")
@@ -83,19 +79,5 @@ mesh_direct = Gmsh2D_mesh() # Direct conversion!
 gmsh.finalize()
 
 run_sim(mesh_direct, "DIRECT API")
-
-# ── MODE B: Import from Existing Mesh (UNV) ───────────────────────────────────
-
-# We use a pre-computed mesh from the examples folder
-grids_dir = pkgdir(XCALibre, "examples/0_GRIDS")
-mesh_file = joinpath(grids_dir, "laplace_unit_3by3.unv")
-
-if isfile(mesh_file)
-    @info "Loading pre-computed UNV mesh: $mesh_file"
-    mesh_file_import = UNV2D_mesh(mesh_file)
-    run_sim(mesh_file_import, "FILE IMPORT")
-else
-    @warn "Pre-computed mesh not found, skipping Mode B."
-end
 
 @info "Gmsh Integration Tutorial Completed!"
