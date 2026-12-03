@@ -21,6 +21,98 @@ function plate(name)
     return mesh, exact, f, BCs
 end
 
+# Regression checks for reuse and ordinary-term composition.
+@testset "bound product reuse and composition" begin
+    mesh, _, _, BCs = plate("quad.unv")
+    p = ScalarField(mesh)
+    config = config_for(BCs)
+    P = Laplacian{Linear}(ONE, p)*Laplacian{Linear}(ONE, p) → BCs.w
+    assembled(model) = begin
+        eqn = model isa PDEOperator ? (model → BCs.phi)(p) : model → ScalarEquation(p, BCs.phi)
+        discretise!(eqn, p, config)
+        apply_boundary_conditions!(eqn, config)
+        get_sparse_matrix(eqn.equation.A)
+    end
+    A = assembled(P == Source(0.0)) # populate the bound product's cache before transforming it
+    @test assembled(-P == Source(0.0)) ≈ -A
+    L = P + Si(ONE, p) == Source(0.0)
+    M = assembled(L)
+    scaled = XCALibre.ModelFramework._scale_template(P, 2.0)
+    @test assembled(scaled == Source(0.0)) ≈ 2A
+    @test assembled(L) ≈ M # transforming a term must not change its original
+
+    @test (Time{Euler}() + P) isa PDEOperator
+    @test (P + Si(ONE)) isa PDEOperator
+    @test (Time{Euler}() + Si(ONE) + P) isa PDEOperator
+    @test (Time{Euler}() + Si(ONE) - P) isa PDEOperator
+    nonlinear = Laplacian{Linear}(ONE, NonlinearMap(x -> x^2, x -> 2x), p)
+    @test length(P - nonlinear) == 2
+    scaled_eqn = ((2.0*(Si(ONE) + P == Source(0.0))) → BCs.phi)(p)
+    discretise!(scaled_eqn, p, config)
+    apply_boundary_conditions!(scaled_eqn, config)
+    @test get_sparse_matrix(scaled_eqn.equation.A) ≈ 2 .* (A + spdiagm(0 => mesh.cells.volume))
+    p.values .= sin.(1:length(p.values))
+    for time_term in (Time{Euler}(), Time{Euler}(ONE), Time{Euler}(ONE, p))
+        @test assembled(P + time_term == Source(0.0)) ≈ A + spdiagm(0 => mesh.cells.volume)
+    end
+    template = (Biharmonic{Linear}(ONE) → BCs.w) + Time{Euler}() == Source(0.0)
+    reversed = (template → BCs.phi)(p)
+    @test (discretise!(reversed, p, config); apply_boundary_conditions!(reversed, config);
+        get_sparse_matrix(reversed.equation.A)) ≈ A + spdiagm(0 => mesh.cells.volume)
+    @test reversed.equation.b ≈ mesh.cells.volume .* p.values
+end
+
+@testset "product matrix and boundary source formula" begin
+    mesh = grid("quad.unv")
+    mesh.cell_volume .*= 0.5 .+ (1:length(mesh.cells)) ./ length(mesh.cells)
+    p = ScalarField(mesh)
+    c, k = FaceScalarField(mesh), FaceScalarField(mesh)
+    c.values .= 1 .+ (1:length(c.values)) ./ length(c.values)
+    k.values .= 2 .- (1:length(k.values)) ./ length(k.values)
+    periodic = construct_periodic(mesh, CPU(), :inlet, :outlet)
+    for wrap in (false, true)
+        walls(v) = wrap ? [periodic..., Dirichlet(:top, v), Dirichlet(:bottom, 2v)] :
+            [Dirichlet(s, v) for s in WALLS]
+        BCs = assign(region=mesh, (phi=walls(1.3), w=walls(-0.7)))
+        config = config_for(BCs)
+        assemble(eqn) = begin
+            discretise!(eqn, p, config)
+            apply_boundary_conditions!(eqn, config)
+            get_sparse_matrix(eqn.equation.A), copy(eqn.equation.b)
+        end
+        inner = (Laplacian{Linear}(c, p) == Source(0.0)) → ScalarEquation(p, BCs.phi)
+        outer = (Laplacian{Linear}(k, p) == Source(0.0)) → ScalarEquation(p, BCs.w)
+        Ai, bi = assemble(inner)
+        Ao, bo = assemble(outer)
+        eqn = (((Laplacian{Linear}(k)*Laplacian{Linear}(c) → BCs.w) == Source(0.0)) → BCs.phi)(p)
+        expected_A = Ao*spdiagm(0 => inv.(mesh.cell_volume))*Ai
+        expected_b = Ao*(bi ./ mesh.cell_volume) + bo
+        for _ in 1:2
+            A, b = assemble(eqn)
+            @test A ≈ expected_A
+            @test b ≈ expected_b
+        end
+        sys = MonolithicSystem([eqn], [p])
+        A, b = assemble_monolithic_system(sys, nothing, config)
+        @test get_sparse_matrix(A) ≈ expected_A
+        @test b ≈ expected_b
+        p.values .= sin.(1:length(p.values))
+        r = similar(p.values)
+        monolithic_residual!(r, sys, nothing, config)
+        @test r ≈ expected_A*p.values - expected_b
+    end
+end
+
+@testset "products without boundary cells" begin
+    mesh = grid("quad.unv")
+    empty!(mesh.boundary_cells)
+    p = ScalarField(mesh)
+    eqn = ((Si(ONE)*Si(ONE) == Source(0.0)) → ())(p)
+    A, b = assemble_monolithic_system(MonolithicSystem([eqn], [p]), nothing, config_for(nothing))
+    @test get_sparse_matrix(A) ≈ spdiagm(0 => mesh.cells.volume)
+    @test all(iszero, b)
+end
+
 # Δ²φ = 4π⁴ φ, φ = Δφ = 0 on the walls, as -Δw = f, w = -Δφ (plate_error of unit_test_newton_high_order.jl,
 # solved to round-off: sparse LU)
 function plate_pair(name)

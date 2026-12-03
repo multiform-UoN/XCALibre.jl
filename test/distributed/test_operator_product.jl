@@ -72,4 +72,16 @@ end
     BCs = assign(region=dm, (phi=[Dirichlet(s, 0.0) for s in W], w=[Dirichlet(s, 0.0) for s in W]))
     eqn = (((Biharmonic{Linear}(ConstantScalar(1.0)) → BCs.w) == Source(0.0)) → BCs.phi)(phi)
     @test_throws ArgumentError discretise!(eqn, phi, config_for(BCs))
+    # The public residual must include the PETSc product even though the local CSR does not.
+    phi.values .= sin.(Float64.(dm.orig_cells))
+    sys = MonolithicSystem([eqn], [phi])
+    config = config_for(BCs)
+    A, b = assemble_monolithic_system(sys, nothing, config)
+    expected = similar(b)
+    XCALibre.Solve.monolithic_mul!(expected, A, sys, copy(phi.values))
+    expected .-= b
+    r = similar(b)
+    monolithic_residual!(r, sys, nothing, config)
+    n = getfield(dm, :partition).n_owned
+    @test r[1:n] ≈ expected[1:n]
 end

@@ -5,8 +5,9 @@ const BoundProduct = OperatorProduct{<:Operator,<:Operator}
 const TemplateTerm = Union{OperatorTemplate,NonlinearOperatorTemplate,Time,TemplateProduct}
 
 @inline _negate_template(t::OperatorTemplate) = @set t.sign = -t.sign
-@inline _negate_template(t::NonlinearOperatorTemplate) = @set t.op.sign = -t.op.sign
-@inline _negate_template(t::OperatorProduct) = @set t.outer.sign = -t.outer.sign
+@inline _negate_template(t::Union{NonlinearOperatorTemplate,NonlinearOperator}) = @set t.op.sign = -t.op.sign
+@inline _negate_template(t::OperatorProduct) = OperatorProduct(_negate_template(t.outer), t.inner,
+    t.BCs, isnothing(t.cache) ? nothing : ProductCache())
 # Pre-bound cross-field Operator: negate sign in-place
 @inline _negate_template(t::Operator) = @set t.sign = -t.sign
 
@@ -28,8 +29,8 @@ Base.:+(a::OperatorTemplate{F,S,T,P}, b::TemplateTerm) where {F,S,T<:Time,P} =
 Base.:+(a::OperatorTemplate{F1,S1,T1,P1}, b::OperatorTemplate{F2,S2,T2,P2}) where
     {F1,S1,T1<:Time,P1,F2,S2,T2<:Time,P2} = PDEOperator((a, b), (), (), nothing)
 
-Base.:+(a::TemplateTerm, b::Operator) = PDEOperator((a, b), (), (), nothing)
-Base.:+(a::Operator, b::TemplateTerm) = PDEOperator((a, b), (), (), nothing)
+Base.:+(a::TemplateTerm, b::Union{Operator,BoundProduct}) = PDEOperator((a, b), (), (), nothing)
+Base.:+(a::Union{Operator,BoundProduct}, b::TemplateTerm) = PDEOperator((a, b), (), (), nothing)
 Base.:+(a::PDEOperator, b::OperatorTemplate{F,S,T,P}) where {F,S,T<:Time,P} =
     PDEOperator((b, a.templates...), a.sources, a.BCs, a.setup)
 # Symmetric case: Time(...) + PDEOperator(...), same normalisation as above.
@@ -41,15 +42,15 @@ Base.:+(a::PDEOperator, b::Src) = PDEOperator(a.templates, (a.sources..., b), a.
 # Accept pre-bound Operator as a "frozen" term in a PDEOperator expression.
 # These are cross-field coupling terms (ScalarGrad, VectorDiv, GradDiv off-diagonal)
 # whose phi is already set and must not be rebound when the operator is applied.
-Base.:+(a::PDEOperator, b::Operator) = PDEOperator((a.templates..., b), a.sources, a.BCs, a.setup)
-Base.:-(a::PDEOperator, b::Operator) =
+Base.:+(a::PDEOperator, b::Union{Operator,BoundProduct}) = PDEOperator((a.templates..., b), a.sources, a.BCs, a.setup)
+Base.:-(a::PDEOperator, b::Union{Operator,BoundProduct}) =
     PDEOperator((a.templates..., _negate_template(b)), a.sources, a.BCs, a.setup)
 
 Base.:-(a::TemplateTerm) = PDEOperator((_negate_template(a),), (), (), nothing)
 
 Base.:-(a::TemplateTerm, b::TemplateTerm) = PDEOperator((a, _negate_template(b)), (), (), nothing)
-Base.:-(a::TemplateTerm, b::Operator) = PDEOperator((a, _negate_template(b)), (), (), nothing)
-Base.:-(a::Operator, b::TemplateTerm) = PDEOperator((a, _negate_template(b)), (), (), nothing)
+Base.:-(a::TemplateTerm, b::Union{Operator,BoundProduct}) = PDEOperator((a, _negate_template(b)), (), (), nothing)
+Base.:-(a::Union{Operator,BoundProduct}, b::TemplateTerm) = PDEOperator((a, _negate_template(b)), (), (), nothing)
 
 Base.:-(a::PDEOperator, b::TemplateTerm) =
     PDEOperator((a.templates..., _negate_template(b)), a.sources, a.BCs, a.setup)
@@ -63,7 +64,8 @@ Base.:(==)(t::TemplateTerm, s::Vector{<:Src}) = PDEOperator((t,), Tuple(s), (), 
 @inline _scale_template(t::OperatorTemplate, s) = @set t.flux = ScaledFlux(t.flux, s)
 @inline _scale_template(t::NonlinearOperatorTemplate, s) = @set t.op.flux = ScaledFlux(t.op.flux, s)
 @inline _scale_template(t::Operator, s) = @set t.flux = ScaledFlux(t.flux, s)
-@inline _scale_template(t::OperatorProduct, s) = @set t.outer = _scale_template(t.outer, s)
+@inline _scale_template(t::OperatorProduct, s) = OperatorProduct(_scale_template(t.outer, s), t.inner,
+    t.BCs, isnothing(t.cache) ? nothing : ProductCache())
 @inline _scale_source(src::Src, s) = @set src.field = ScaledFlux(src.field, s)
 
 Base.:*(L::PDEOperator, s::Number) = PDEOperator(
@@ -123,12 +125,17 @@ end
 
 # products bound to a field, in equations built from operators (`Model`)
 const _BoundTerm = Union{Operator,NonlinearOperator,BoundProduct}
+Base.:+(a::TemplateProduct, b::Time) = PDEOperator((b, a), (), (), nothing)
+Base.:+(a::BoundProduct, b::Time) = PDEOperator((b, a), (), (), nothing)
+Base.:+(a::BoundProduct, b::OperatorTemplate{F,S,T,P}) where {F,S,T<:Time,P} =
+    PDEOperator((b, a), (), (), nothing)
+Base.:+(a::BoundProduct, b::Operator{F,P,S,T}) where {F,P,S,T<:Time} = [b, a]
 Base.:+(a::_BoundTerm, b::BoundProduct) = [a, b]
 Base.:+(a::BoundProduct, b::Union{Operator,NonlinearOperator}) = [a, b]
 Base.:+(a::Vector{<:AbstractOperator}, b::BoundProduct) = [a..., b]
 Base.:-(a::BoundProduct) = [_negate_template(a)]
 Base.:-(a::_BoundTerm, b::BoundProduct) = [a, _negate_template(b)]
-Base.:-(a::BoundProduct, b::Operator) = [a, _negate_template(b)]
+Base.:-(a::BoundProduct, b::Union{Operator,NonlinearOperator}) = [a, _negate_template(b)]
 Base.:-(a::Vector{<:AbstractOperator}, b::BoundProduct) = [a..., _negate_template(b)]
 Base.:(==)(a::BoundProduct, b::Src) = Model{1,1}((a,), (b,))
 Base.:(==)(a::BoundProduct, b::Vector{<:Src}) = Model{1,length(b)}((a,), (b...,))

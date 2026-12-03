@@ -173,7 +173,7 @@ Nonlinear residual of `sys` at the current fields.
 function monolithic_residual!(r, sys::MonolithicSystem, bcs_list, config; newton=Newton(), time=nothing)
     linear_sys, linear_bcs = _linearise(sys, _bcs_list(sys, bcs_list), newton)
     A, b = assemble_monolithic_system(linear_sys, linear_bcs, config; time)
-    mul!(r, A, extract_global_vector(sys))
+    monolithic_mul!(r, A, linear_sys, extract_global_vector(sys))
     r .-= b
 end
 

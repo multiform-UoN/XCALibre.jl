@@ -162,7 +162,9 @@ the intermediate field has zero normal flux. Conditions that constrain ∂ₙφ 
 this form; solve those as a coupled pair.
 
 Serial and device (KernelAbstractions) assembly in scalar equations and `MonolithicSystem`s; on a
-distributed mesh in `MonolithicSystem`s only, where PETSc multiplies the factors (`MatMatMult`).
+distributed mesh in `MonolithicSystem`s only, where PETSc multiplies the factors (`MatMatMult`). There the
+product stays outside the local matrix, so `reference=` rows and `equilibrate` do not see it (equilibrate
+refuses), and one bound product should appear in one block only (bind the template once per equation).
 """
 struct OperatorProduct{O,I,B,C} <: AbstractOperator
     outer::O

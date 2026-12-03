@@ -136,7 +136,6 @@ function monolithic_apply_bcs!(
         boundary_cell_faces) = mesh
     nzval, rowptr, colval = _nzval(A), _rowptr(A), _colval(A)
     ndrange = length(boundary_cells)
-    ndrange == 0 && return nothing
 
     bcs_tuples = map(BCs -> BCs isa Tuple ? BCs : Tuple(BCs), bcs_list)
     for BCs in bcs_tuples, BC in BCs
@@ -149,6 +148,7 @@ function monolithic_apply_bcs!(
             add_product!(term, bcs_tuples[j], A, b, BlockRowptr(rowptr, n_vars, i, j), config; time)
             continue
         end
+        ndrange == 0 && continue
         # one work item per boundary cell, as in apply_boundary_conditions!
         kernel! = _sized(_monolithic_bcs!, backend, workgroup, ndrange)
         kernel!(_typed_term(term), bcs_tuples[j], faces, cells, boundary_cellsID, boundary_cells,
