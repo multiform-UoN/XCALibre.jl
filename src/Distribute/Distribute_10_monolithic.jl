@@ -11,6 +11,7 @@ function set_schur! end
 function product_matrix! end
 function product_mul! end
 function set_operator! end
+function zero_product_rows! end
 
 Solve._local_cell(dm::DistributedMesh, cellID) = _ref_local(dm, cellID)
 
@@ -90,12 +91,24 @@ Solve._sum_over_ranks!(x, sys, dm::DistributedMesh, config) = isempty(_product_t
 Discretise.scalar_products_supported(::DistributedMesh) = false
 
 function Discretise.combine_product!(dm::DistributedMesh, t, inner, outer, A, b, rowptr, config)
-    t.cache.matrix = product_matrix!(t.cache.matrix, dm, inner, outer, b, rowptr.n_vars, rowptr.i, rowptr.j)
+    block = (rowptr.i, rowptr.j) # one bound product may appear in several blocks
+    t.cache.matrices[block] = product_matrix!(get(t.cache.matrices, block, nothing), dm, inner, outer, b,
+        rowptr.n_vars, rowptr.i, rowptr.j)
     return nothing
 end
 
 _product_terms(sys) = [t for eqn in sys.equations for t in eqn.model.terms if t isa OperatorProduct]
-_product_matrices(sys) = [t.cache.matrix for t in _product_terms(sys) if !isnothing(t.cache.matrix)]
+# in the same order on every rank, as the PETSc calls on them are collective
+_product_matrices(sys) = [M for t in unique(t -> objectid(t.cache), _product_terms(sys))
+    for (_, M) in sort!(collect(t.cache.matrices); by=first)]
+
+# a reference row replaces the equation of its cell, products included
+function Solve.reference_products!(dm::DistributedMesh, sys, cID, field)
+    products = _product_matrices(sys)
+    isempty(products) && return nothing
+    rows = cID == 0 ? Int[] : [(cID - 1)*sys.n_vars + field - 1] # owned rows from 0, on the owner only
+    zero_product_rows!(products, rows, eltype(sys.phi_list[1].values))
+end
 
 function Solve.add_global_products!(dm::DistributedMesh, r, sys, x)
     products = _product_matrices(sys)

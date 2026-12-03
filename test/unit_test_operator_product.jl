@@ -114,7 +114,7 @@ end
 end
 
 # Δ²φ = 4π⁴ φ, φ = Δφ = 0 on the walls, as -Δw = f, w = -Δφ (plate_error of unit_test_newton_high_order.jl,
-# solved to round-off: sparse LU)
+# solved to round-off: GMRES without preconditioner, tight tolerances)
 function plate_pair(name)
     mesh, exact, f, BCs = plate(name)
     phi, w = ScalarField(mesh), ScalarField(mesh)
@@ -132,7 +132,7 @@ function plate_product(name)
     phi = ScalarField(mesh)
     eqn = (((Biharmonic{Linear}(ONE) → BCs.w) == Source(f)) → BCs.phi)(phi)
     out = solve_monolithic!(MonolithicSystem([eqn], [phi]), config_for(BCs);
-        preconditioner=nothing, rtol=1e-11, atol=1e-15, diagnostics=true)
+        preconditioner=BlockJacobi(), rtol=1e-11, atol=1e-15, diagnostics=true)
     @test out.linear[end].solved
     phi.values, sqrt(sum(abs2, phi.values .- exact)/length(exact)), 1/sqrt(length(exact))
 end
@@ -149,6 +149,105 @@ end
     (e1, h1), (e2, h2), (e3, h3) = errors
     @test log(e1/e2)/log(h1/h2) > 1.8
     @test log(e2/e3)/log(h2/h3) > 1.8
+end
+
+# outer(inner(φ)/V) = f as one field and as the pair outer(w) = f, -w + inner(φ)/V = 0, both by sparse LU
+function product_and_pair(mesh, outer, inner, BCs, f)
+    phi, p2, w = ScalarField(mesh), ScalarField(mesh), ScalarField(mesh)
+    config = config_for(BCs)
+    eqn = ((((outer*inner) → BCs.w) == Source(f)) → BCs.phi)(phi)
+    out = solve_monolithic!(MonolithicSystem([eqn], [phi]), config; preconditioner=BlockJacobi(), rtol=1e-12,
+        atol=1e-15, diagnostics=true)
+    @test out.linear[end].solved
+    eq_phi = (outer(w) == Source(f)) → ScalarEquation(p2, BCs.phi)
+    eq_w = (Si(ConstantScalar(-1.0), w) + inner(p2) == Source(0.0)) → ScalarEquation(w, BCs.w)
+    out = solve_monolithic!(MonolithicSystem([eq_phi, eq_w], [p2, w]), [BCs.phi, BCs.w], config;
+        preconditioner=nothing, rtol=1e-12, atol=1e-15, diagnostics=true)
+    @test out.linear[end].solved
+    return phi.values, p2.values
+end
+
+@testset "other products equal their coupled pairs" begin
+    mesh = grid("quad40.unv")
+    f = ScalarField(mesh)
+    f.values .= [1 + c.centre[1]*(1 - c.centre[2]) for c in mesh.cells]
+    k, c, U = FaceScalarField(mesh), FaceScalarField(mesh), FaceScalarField(mesh)
+    k.values .= [1 + 0.5*sinpi(fc.centre[1])*fc.centre[2] for fc in mesh.faces]
+    c.values .= [2 - fc.centre[1]^2 for fc in mesh.faces]
+    U.values .= [dot(fc.normal, [1.0, 0.5, 0.0])*fc.area for fc in mesh.faces] # U·S, inflow at inlet and bottom
+    dirichlet(a) = [Dirichlet(s, a*i) for (i, s) in enumerate(WALLS)]
+    inflow(a) = [Dirichlet(:inlet, a), Zerogradient(:outlet), Dirichlet(:bottom, 2a), Zerogradient(:top)]
+    cases = (
+        # ∇·(k∇ ∇·(c∇φ)), variable coefficients and nonzero wall values
+        "Laplacian(k) * Laplacian(c)" => (Laplacian{Linear}(k), Laplacian{Linear}(c), dirichlet(0.3), dirichlet(-0.2)),
+        # ∇·(U ∇·(c∇φ)): the curvature carried by a flow
+        "Divergence{Upwind}(U) * Laplacian(c)" => (Divergence{Upwind}(U), Laplacian{Linear}(c), dirichlet(0.1), inflow(0.4)),
+        # ∇·(k∇ ∇·(Uφ)): a Laplacian of a convective flux
+        "Laplacian(k) * Divergence{Upwind}(U)" => (Laplacian{Linear}(k), Divergence{Upwind}(U), inflow(0.5), dirichlet(0.2)),
+    )
+    for (name, (outer, inner, phi_bcs, w_bcs)) in cases
+        BCs = assign(region=mesh, (phi=phi_bcs, w=w_bcs))
+        x1, x2 = product_and_pair(mesh, outer, inner, BCs, f)
+        d = relerr(x1, x2)
+        @info "operator product $name" difference=d
+        @test d < 1e-9
+    end
+end
+
+# clamped walls (φ and ∂ₙφ given, nothing on Δφ): the intermediate field takes the curvature of φ at the wall
+s1(x) = sinpi(x); s1²(x) = -π^2*sinpi(x); s1⁴(x) = π^4*sinpi(x)
+s2(x) = sinpi(x)^2; s2²(x) = 2π^2*cospi(2x); s2⁴(x) = -8π^4*cospi(2x)
+function clamped_plate(name, case)
+    mesh = grid(name)
+    phi, f = ScalarField(mesh), ScalarField(mesh)
+    X, Y = [c.centre[1] for c in mesh.cells], [c.centre[2] for c in mesh.cells]
+    if case === :clamped # φ = sin²(πx) sin²(πy), φ = ∂ₙφ = 0 on every wall
+        exact = s2.(X).*s2.(Y)
+        f.values .= s2⁴.(X).*s2.(Y) .+ 2 .*s2².(X).*s2².(Y) .+ s2.(X).*s2⁴.(Y)
+        BCs = assign(region=mesh, (phi=[Dirichlet(s, 0.0) for s in WALLS], w=[Clamped(s) for s in WALLS]))
+    else # φ = sin(πx) sin²(πy) + y: simply supported at x = 0, 1; clamped at y = 0, 1 with φ = y, ∂ₙφ = ±1
+        exact = s1.(X).*s2.(Y) .+ Y
+        f.values .= s1⁴.(X).*s2.(Y) .+ 2 .*s1².(X).*s2².(Y) .+ s1.(X).*s2⁴.(Y)
+        side = (x, t, i) -> x[2]
+        BCs = assign(region=mesh, (
+            phi=[DirichletFunction(:inlet, side), DirichletFunction(:outlet, side), Dirichlet(:bottom, 0.0),
+                Dirichlet(:top, 1.0)],
+            w=[Dirichlet(:inlet, 0.0), Dirichlet(:outlet, 0.0), Clamped(:bottom, -1.0), Clamped(:top, 1.0)]))
+    end
+    eqn = (((Biharmonic{Linear}(ONE) → BCs.w) == Source(f)) → BCs.phi)(phi)
+    out = solve_monolithic!(MonolithicSystem([eqn], [phi]), config_for(BCs); preconditioner=BlockJacobi(),
+        rtol=1e-12, atol=1e-15, diagnostics=true)
+    @test out.linear[end].solved
+    sqrt(sum(abs2, phi.values .- exact)/length(exact)), 1/sqrt(length(exact))
+end
+
+@testset "clamped walls" begin
+    for case in (:clamped, :mixed)
+        (e1, h1), (e2, h2), (e3, h3) = clamped_plate.(("quad.unv", "quad40.unv", "quad100.unv"), case)
+        @info "clamped plate ($case)" e1 e2 e3
+        @test e2 < 2e-3
+        @test log(e1/e2)/log(h1/h2) > 1.9
+        @test log(e2/e3)/log(h2/h3) > 1.9
+    end
+    # the scalar path gives the same matrix and source as the monolithic one
+    mesh = grid("quad40.unv")
+    BCs = assign(region=mesh, (phi=[Dirichlet(s, 0.5) for s in WALLS], w=[Clamped(s, 0.3) for s in WALLS]))
+    phi = ScalarField(mesh)
+    config = config_for(BCs)
+    eqn = (((Biharmonic{Linear}(ONE) → BCs.w) + Si(ONE) == Source(0.0)) → BCs.phi)(phi)
+    discretise!(eqn, phi, config)
+    apply_boundary_conditions!(eqn, config)
+    A, b = assemble_monolithic_system(MonolithicSystem([eqn], [phi]), [BCs.phi], config)
+    @test get_sparse_matrix(A) ≈ get_sparse_matrix(eqn.equation.A)
+    @test b ≈ eqn.equation.b
+    # φ needs its value on a clamped patch, and the inner factor must be a Laplacian
+    bad = assign(region=mesh, (phi=[Zerogradient(s) for s in WALLS], w=[Clamped(s) for s in WALLS]))
+    @test_throws ArgumentError assemble_monolithic_system(MonolithicSystem(
+        [(((Biharmonic{Linear}(ONE) → bad.w) == Source(0.0)) → bad.phi)(phi)], [phi]), [bad.phi], config)
+    U = FaceScalarField(mesh)
+    @test_throws ArgumentError assemble_monolithic_system(MonolithicSystem(
+        [((((Laplacian{Linear}(ONE)*Divergence{Upwind}(U)) → BCs.w) == Source(0.0)) → BCs.phi)(phi)], [phi]),
+        [BCs.phi], config)
 end
 
 @testset "two-ring pattern, scalar and monolithic assembly" begin
@@ -186,7 +285,7 @@ end
     # one Newton step solves the linear problem
     q = ScalarField(mesh)
     result = newton_solve!(MonolithicSystem([((B == Source(f)) → BCs.phi)(q)], [q]), config;
-        newton=Newton(tol=1e-9), preconditioner=nothing)
+        newton=Newton(tol=1e-9), preconditioner=BlockJacobi())
     @test result.converged
     @test sqrt(sum(abs2, q.values .- exact)/length(exact)) < 1e-3
 end

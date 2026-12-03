@@ -138,9 +138,10 @@ mutable struct ProductCache
     inner::Any  # factor equations, built at the first assembly
     outer::Any
     BCs::Any    # conditions of φ the inner factor was built with
-    matrix::Any # on a distributed mesh: the assembled product, kept by PETSc outside the local matrix
+    matrices::Dict{Any,Any} # on a distributed mesh: the product in each block (i, j) it is assembled into,
+                            # kept by PETSc outside the local matrix
 end
-ProductCache() = ProductCache(nothing, nothing, nothing, nothing)
+ProductCache() = ProductCache(nothing, nothing, nothing, Dict{Any,Any}())
 
 """
     outer * inner
@@ -158,13 +159,12 @@ is widened when it is built. The product is an ordinary term: add Time, Si, sour
 The inner factor takes the conditions of φ. The outer factor acts on the intermediate field
 (inner result per unit volume, e.g. ∇·(c∇φ)), whose conditions are attached with `→`: a simply
 supported plate is `Biharmonic{Linear}(κ) → BCs.w` with `Dirichlet` 0 on both φ and w. Without `→`
-the intermediate field has zero normal flux. Conditions that constrain ∂ₙφ (clamped walls) do not fit
-this form; solve those as a coupled pair.
+the intermediate field has zero normal flux. At clamped walls (φ and ∂ₙφ given, nothing on the
+intermediate field) put `Clamped(:wall, slope)` among the intermediate conditions: see [`Clamped`](@ref).
 
 Serial and device (KernelAbstractions) assembly in scalar equations and `MonolithicSystem`s; on a
 distributed mesh in `MonolithicSystem`s only, where PETSc multiplies the factors (`MatMatMult`). There the
-product stays outside the local matrix, so `reference=` rows and `equilibrate` do not see it (equilibrate
-refuses), and one bound product should appear in one block only (bind the template once per equation).
+product stays outside the local matrix and `equilibrate` refuses it.
 """
 struct OperatorProduct{O,I,B,C} <: AbstractOperator
     outer::O

@@ -87,6 +87,7 @@ end
 # r = A x, with the operator products a distributed mesh keeps outside A
 monolithic_mul!(r, A, sys, x) = (mul!(r, A, x); add_global_products!(sys.phi_list[1].mesh, r, sys, x))
 add_global_products!(mesh, r, sys, x) = r
+reference_products!(mesh, sys, cID, field) = nothing
 
 # NEW SECTION: fields and reference rows
 
@@ -133,7 +134,9 @@ Replace the row of `field` (or its index) in cell `cellID` by `field = value`, e
 of a pressure known up to a constant. The solvers do this for `reference=(field, value, cellID)`.
 """
 function apply_monolithic_reference!(A, b, sys::MonolithicSystem, field, value, cellID::Integer)
-    cID = _local_cell(sys.phi_list[1].mesh, cellID)
+    mesh = sys.phi_list[1].mesh
+    cID = _local_cell(mesh, cellID)
+    reference_products!(mesh, sys, cID, _field_index(sys, field)) # collective on a distributed mesh
     cID == 0 && return nothing
     row = (cID - 1)*sys.n_vars + _field_index(sys, field)
     backend = KernelAbstractions.get_backend(b)

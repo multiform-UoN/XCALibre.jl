@@ -3,7 +3,8 @@ module XCALibreMonolithicPETScExt
 # PETSc calls of the monolithic solves on distributed meshes (Distribute_10_monolithic.jl)
 using XCALibre, PETSc, MPI
 using PETSc: LibPETSc
-import XCALibre.Distribute: preconditioned_residual_test!, set_schur!, product_matrix!, product_mul!, set_operator!
+import XCALibre.Distribute: preconditioned_residual_test!, set_schur!, product_matrix!, product_mul!, set_operator!,
+    zero_product_rows!
 
 _sym(petsclib, f) = Base.Libc.Libdl.dlsym(Base.Libc.Libdl.dlopen(petsclib.petsc_library), f)
 _ok(err, f) = err == 0 || error("PETSc: $f failed")
@@ -168,6 +169,18 @@ function set_operator!(s, mats)
     LibPETSc.KSPSetOperators(petsclib, s.ksp, M, M)
     LibPETSc.MatDestroy(petsclib, M) # the KSP holds a reference
     return s
+end
+
+# zero `rows` (owned, from 0) of each product matrix; collective, `rows` may be empty
+function zero_product_rows!(mats, rows, TF)
+    petsclib = _product_lib(TF)
+    PI = petsclib.PetscInt
+    for P in mats
+        start = first(LibPETSc.MatGetOwnershipRange(petsclib, P))
+        none = LibPETSc.PetscVec(petsclib, LibPETSc.CVec(C_NULL))
+        LibPETSc.MatZeroRows(petsclib, P, PI(length(rows)), PI.(start .+ rows), zero(TF), none, none)
+    end
+    return nothing
 end
 
 end # module

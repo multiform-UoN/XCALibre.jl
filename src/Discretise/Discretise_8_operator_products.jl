@@ -34,8 +34,8 @@ end
 function assemble_factors!(t::OperatorProduct, BCs, config, time)
     c = t.cache
     if isnothing(c.inner) || c.BCs !== BCs
-        c.inner = _factor_equation(t.inner, BCs)
-        c.outer = _factor_equation(t.outer, t.BCs)
+        c.inner = _factor_equation(t.inner, _inner_bcs(BCs, t.BCs))
+        c.outer = _factor_equation(t.outer, _outer_bcs(t.BCs))
         c.BCs = BCs
     end
     for f in (c.inner, c.outer)
@@ -54,6 +54,7 @@ Add the matrix and source of the product `t` acting on a field with conditions `
 function add_product!(t::OperatorProduct, BCs, A, b, rowptr, config; time=nothing)
     inner, outer = assemble_factors!(t, BCs, config, time)
     combine_product!(_term_phi(t).mesh, t, inner, outer, A, b, rowptr, config)
+    add_clamped!(t, BCs, A, b, rowptr, config)
 end
 
 # the product of the assembled factors into the rows of A and b; distributed meshes extend this, as an
@@ -95,4 +96,95 @@ add_products!(terms, eqn, config, time) = foreach(terms) do t
         "operator products on a distributed mesh: solve the equation as a MonolithicSystem"))
     A = _A(eqn)
     add_product!(t, get_bcs(eqn), A, _b(eqn), BlockRowptr(_rowptr(A), 1, 1, 1), config; time)
+end
+
+# NEW SECTION: clamped walls
+
+export Clamped
+
+"""
+    Clamped(patch, slope=0)
+
+Condition of the intermediate field of an operator product, `(outer * Laplacian) → BCs`, at a wall
+where φ has two conditions and the intermediate field none: the value of φ, from φ's own `Dirichlet` on
+the patch, and its outward normal derivative ∂ₙφ = `slope`. A clamped plate is
+`Dirichlet(:wall, 0)` for φ and `Clamped(:wall)` for the intermediate field (φ = ∂ₙφ = 0).
+
+The inner Laplacian ∇·(c∇φ) takes ∂ₙφ = `slope` at the wall. The intermediate field takes the wall value
+c (∂²φ/∂n²) = 2c (φ_P - φ_wall + δ slope)/δ², from φ in the wall cell P (δ the distance from the cell
+centre to the face), which adds to the diagonal of P's row. Second order on the clamped plate. It assumes
+φ_wall constant along the patch and, for a nonzero slope, the inner coefficient c constant at the wall.
+"""
+struct Clamped{I,V,R<:UnitRange} <: AbstractBoundary
+    ID::I
+    value::V # ∂ₙφ at the wall
+    IDs_range::R
+end
+Adapt.@adapt_structure Clamped
+Clamped(name::Symbol) = Clamped(name, 0)
+
+# the inner factor takes the slope of φ at clamped walls, the outer one a zero wall value there
+_clamped(wBCs, ID) = (for bc in wBCs; bc isa Clamped && bc.ID == ID && return bc; end; nothing)
+_inner_bcs(BCs, wBCs) = any(bc -> bc isa Clamped, wBCs) ? map(BCs) do bc
+        cl = _clamped(wBCs, bc.ID)
+        isnothing(cl) ? bc : Neumann(bc.ID, cl.value, bc.IDs_range)
+    end : BCs
+_outer_bcs(wBCs) = any(bc -> bc isa Clamped, wBCs) ?
+    map(bc -> bc isa Clamped ? Dirichlet(bc.ID, zero(bc.value), bc.IDs_range) : bc, wBCs) : wBCs
+
+function _wall_value(BCs, cl)
+    for bc in BCs
+        bc.ID == cl.ID || continue
+        bc isa Dirichlet && bc.value isa Number && return bc.value
+        break
+    end
+    throw(ArgumentError("Clamped on patch $(cl.ID): φ needs a Dirichlet condition with a number there"))
+end
+
+# the wall curvature at clamped walls: per wall face, the outer factor's coefficient of a unit wall value
+# of the intermediate field (a Dirichlet of value one) times 2c/δ² couples P to itself
+function add_clamped!(t, BCs, A, b, rowptr, config)
+    clamped = [bc for bc in t.BCs if bc isa Clamped]
+    isempty(clamped) && return nothing
+    t.inner isa Operator && t.inner.type isa Laplacian || throw(ArgumentError(
+        "Clamped: the inner factor of the product must be a Laplacian"))
+    mesh = _term_phi(t).mesh
+    (; cells, faces, boundary_cells, boundary_cell_faces_range, boundary_cell_faces) = mesh
+    isempty(boundary_cells) && return nothing
+    (; backend, workgroup) = config.hardware
+    F = eltype(_nzval(A))
+    outer, inner = _typed_term(t.outer), _typed_term(t.inner)
+    for cl in clamped
+        unit = Dirichlet(cl.ID, one(F), cl.IDs_range)
+        kernel! = _sized(_add_clamped!, backend, workgroup, length(boundary_cells))
+        kernel!(rowptr, _colval(A), _nzval(A), b, outer, inner, unit, F(_wall_value(BCs, cl)), F(cl.value),
+            cells, faces, boundary_cells, boundary_cell_faces_range, boundary_cell_faces)
+        KernelAbstractions.synchronize(backend)
+    end
+    return nothing
+end
+
+# one work item per boundary cell, over its faces on the patch: each row is written once
+@kernel function _add_clamped!(rowptr, colval, nzval::AbstractArray{F}, b, outer, inner, unit, wall, slope,
+    cells, faces, boundary_cells, boundary_cell_faces_range, boundary_cell_faces) where {F}
+    j = @index(Global)
+
+    @inbounds begin
+        cID = boundary_cells[j]
+        (; start, stop) = unit.IDs_range
+        a_sum, b_sum = zero(F), zero(F)
+        for k in boundary_cell_faces_range[j]
+            fID = boundary_cell_faces[k]
+            start <= fID <= stop || continue
+            _, c = unit(outer, colval, rowptr, nzval, cID, 0, cells, faces, fID, fID - start + 1, nothing, nothing)
+            delta = faces.delta[fID]
+            a = c*inner.sign*inner.flux[fID]*2/delta^2
+            a_sum += a
+            b_sum += a*(delta*slope - wall)
+        end
+        if a_sum != zero(F)
+            _add_nz!(nzval, spindex(rowptr, colval, cID, cID), -a_sum)
+            b[_block_row(rowptr, cID)] += b_sum
+        end
+    end
 end
