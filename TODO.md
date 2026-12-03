@@ -343,7 +343,7 @@ performance-competitive.
 - `NonLinearRobin` — nonlinear boundary condition, linearised at each outer iteration
 - `linearize_physics(BCs, eqn)` — full Newton pre-pass via ForwardDiff (Enzyme optional)
 - `newton_solve!(L, phi, config)` — self-contained Newton loop with convergence history
-- `homogeneous(L)` — zeros all Dirichlet values for correction-step BVPs
+- `Newton(...)`, `Continuation(...)` — typed controls with `FullStep`, `Damped` and `Backtracking` steps
 - Examples: `nonlinear_adr.jl`, `nonlinear_ops_adr.jl`, `nonlinear_source_adr.jl`
 
 ### Operator-First PDE Abstraction (Chebfun-style)
@@ -482,15 +482,13 @@ performance-competitive.
 
 #### GPU-compatible architecture (CPU today; GPU port is straightforward)
 - `construct_periodic_topology` — CPU preprocessing; once topology is rewired, periodic faces appear as interior connections and all cell-loop `@kernel`s are automatically periodic-safe, no kernel changes needed
-- `MonolithicSystem` sparsity construction — CPU preprocessing; the resulting CSR matrix can be adapted to GPU with `adapt(backend, A)`
+- `MonolithicSystem` — sparsity on the CPU, then assembly, AMG field blocks, Krylov and Newton on the mesh backend; run on the simulated JLArrays device, not yet on a real GPU
 - Assembled CSR path — `SparseMatricesCSR` on GPU is supported by `CUDA.jl` via `CUSPARSE`
 
 #### CPU-only (explicit design choice or technical blocker)
 - `linearize_physics` — ForwardDiff on CPU arrays; `_assert_cpu_linearization` throws if backend ≠ CPU
 - `Discretise_7_boundary_actions.jl` — `SparseMatrixCSC` row surgery, `Vector{AbstractBoundaryAction}` dynamic dispatch; documented CPU-only
-- `monolithic_discretise!` — `@kernel`, one launch per (equation, term); tested on CPU only
-- `monolithic_apply_bcs!` — `@kernel` over boundary cells; tested on CPU only
-- `newton_solve!` (all variants) — depends on `linearize_physics`
+- Sparse LU blocks (`BlockJacobi()`, `SchurSplit(p)`) — use `AMG(...)` blocks on a device; `NonLinearRobin` patch averages
 
 #### GPU-dangerous abstractions (need redesign before GPU port)
 - `Vector{<:AbstractBoundaryAction}` in `apply_boundary_actions!` — runtime polymorphism kills GPU dispatch

@@ -95,6 +95,7 @@ const TIERS = [
         "unit_test_operator_ordering.jl",
         "unit_test_operator_wrappers.jl",
         "unit_test_monolithic_scaling.jl",
+        "unit_test_monolithic_time_periodic.jl",
     ],
     "cases" => [
         "cases/test_2d_laplace_steady.jl",

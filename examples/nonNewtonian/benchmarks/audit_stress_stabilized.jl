@@ -46,7 +46,7 @@ function solve_direct(mesh_dev, mu_val, f_u)
     L_p = ((-Laplacian{XCALibre.Linear}(tau_rc) + VectorDiv{XCALibre.Linear,1}(one, u) + VectorDiv{XCALibre.Linear,2}(one, v) == Source(0.0)) → BCs.p) → setup
     sys = MonolithicSystem([L_u(u), L_v(v), L_p(p)], [u, v, p])
     A_csr, b = assemble_monolithic_system(sys, (BCs.u, BCs.v, BCs.p), config)
-    A = get_sparse_matrix(A_csr); p_row = 2 * length(mesh_dev.cells) + 1; A[p_row, :] .= 0.0; A[p_row, p_row] = 1.0; b[p_row] = 0.0
+    apply_monolithic_reference!(A_csr, b, sys, p, 0.0, 1); A = get_sparse_matrix(A_csr)
     x = A \ b; set_fields!(sys, x)
     return u.values
 end
@@ -66,7 +66,7 @@ function solve_stabilized(mesh_dev, mu_s_val, mu_p_val, f_u)
     L_txy = ((Si(one) - ScalarGrad{XCALibre.Linear,2}(mu_p, u) - ScalarGrad{XCALibre.Linear,1}(mu_p, v) == Source(0.0)) → BCs.txy) → setup
     sys = MonolithicSystem([L_u(u), L_v(v), L_p(p), L_txx(txx), L_tyy(tyy), L_txy(txy)], [u, v, p, txx, tyy, txy])
     A_csr, b = assemble_monolithic_system(sys, (BCs.u, BCs.v, BCs.p, BCs.txx, BCs.tyy, BCs.txy), config)
-    A = get_sparse_matrix(A_csr); p_row = 2 * length(mesh_dev.cells) + 1; A[p_row, :] .= 0.0; A[p_row, p_row] = 1.0; b[p_row] = 0.0
+    apply_monolithic_reference!(A_csr, b, sys, p, 0.0, 1); A = get_sparse_matrix(A_csr)
     x = A \ b; set_fields!(sys, x)
     return u.values
 end

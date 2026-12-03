@@ -74,7 +74,7 @@ solvers = (phi = SolverSetup(solver=Bicgstab(), preconditioner=Jacobi(), converg
 
 for step in 1:n_steps
     # 5.1 Linearize ψ'(ϕ) ≈ (3ϕ₀² - 1)ϕ - 2ϕ₀³
-    # We use CoupledSi to add -(3ϕ₀²-1) to the (2,1) block.
+    # Si bound to phi adds -(3ϕ₀²-1) to the (2,1) block.
     # And Source(-2ϕ₀³) to the RHS of row 2.
 
     phi0 = phi.values
@@ -100,7 +100,7 @@ for step in 1:n_steps
     eqn2 = (
         Si(ConstantScalar(1.0), mu)
         + Laplacian{Linear}(ConstantScalar(kappa), phi)
-        + CoupledSi(k_lin, phi)
+        + Si(k_lin, phi)
         ==
         Source(s_lin)
     ) → BCs.mu

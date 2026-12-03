@@ -11,12 +11,15 @@ function decompose(phi::ScalarField)
 end
 
 function decompose(psi::VectorField)
-    if typeof(psi.mesh) <: Mesh2 || typeof(psi.mesh) <: Mesh2D
+    if eltype(psi.mesh.faces) <: Face2D # also true for a distributed 2D mesh
         return [ScalarField(psi.x.values, psi.mesh), ScalarField(psi.y.values, psi.mesh)]
     else
         return [ScalarField(psi.x.values, psi.mesh), ScalarField(psi.y.values, psi.mesh), ScalarField(psi.z.values, psi.mesh)]
     end
 end
+
+# operator types that store the old levels of a field need new ones for a component (Crank-Nicolson)
+component_type(type, phi) = type
 
 """
     decompose_bcs(BCs, comp::Integer)
@@ -74,7 +77,8 @@ function decompose(eqn::ModelEquation{VectorModel, M, E, S, P}) where {M,E,S,P}
         # map_operator keeps Nonlinear/Affine wrappers; the vector gradient does not apply to a
         # component, so a reconstructing scheme falls back to its gradient-free form here
         comp_terms = Tuple(
-            map_operator(op -> Operator(op.flux, phi_with_mesh, op.sign, op.type), t)
+            map_operator(op -> Operator(op.flux, phi_with_mesh, op.sign,
+                component_type(op.type, phi_with_mesh)), t)
             for t in eqn.model.terms)
 
         comp_model = Model{length(comp_terms), length(comp_sources)}(

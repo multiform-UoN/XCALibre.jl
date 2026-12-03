@@ -86,7 +86,7 @@ for step in 1:5
     sys = MonolithicSystem([p_eqn, h_eqn], [p, h])
     bcs_list = [BCs.p, BCs.h]
 
-    res = newton_solve!(sys, bcs_list, config; tol=1e-8, verbose=true)
+    res = newton_solve!(sys, bcs_list, config; newton=Newton(tol=1e-8, verbose=true))
 
     @printf("Step %d: Newton iterations = %d, Final Res = %.2e, Mean h = %.4f\n",
             step, res.iterations, res.residuals[end], mean(h.values))

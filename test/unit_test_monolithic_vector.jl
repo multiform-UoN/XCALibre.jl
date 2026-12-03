@@ -84,7 +84,7 @@ end
     C_eqn = (NonLinearSi(x -> x^2, x -> 2x) == Source(4.0)) → C_bcs
     C_sys = MonolithicSystem([C_eqn(C)], [C])
     C_config = newton_config(:C, C_bcs; iterations=1)
-    newton_solve!(C_sys, C_config; maxiter=1, damping=0.5)
+    newton_solve!(C_sys, C_config; newton=Newton(maxiter=1, step=Damped(0.5)))
     @test all(isapprox.(C.values, 1.75; atol=1e-12))
 
     # Nonzero Dirichlet data must be homogenised for the correction equation.
@@ -100,7 +100,7 @@ end
     ) → T_bcs
     T_sys = MonolithicSystem([T_eqn(T)], [T])
     T_config = newton_config(:T, T_bcs)
-    T_result = newton_solve!(T_sys, T_config; tol=1e-10)
+    T_result = newton_solve!(T_sys, T_config; newton=Newton(tol=1e-10))
     @test T_result.converged
     @test all(isapprox.(T.values, 2.0; atol=1e-9))
 
@@ -115,7 +115,7 @@ end
     p_eqn = (-Laplacian{Linear}(ConstantScalar(1.0)) == Source(0.0)) → p_bcs
     p_sys = MonolithicSystem([p_eqn(p)], [p])
     p_config = newton_config(:p, p_bcs; iterations=4)
-    p_result = newton_solve!(p_sys, p_config; reference=(p, 0.0, 1), tol=1e-10)
+    p_result = newton_solve!(p_sys, p_config; reference=(p, 0.0, 1), newton=Newton(tol=1e-10))
     @test p_result.converged
     @test maximum(abs, p.values) <= 1e-9
 end
@@ -162,7 +162,7 @@ end
         schemes=(T=Schemes(),), solvers=nothing, boundaries=BCs)
     eqn = (-Laplacian{Linear}(ConstantScalar(1.0), NonlinearMap(x -> x^2, x -> 2x), T)
         == Source(ConstantScalar(0.0))) → ScalarEquation(T, BCs.T)
-    result = newton_solve!(MonolithicSystem([eqn], [T]), config; tol=1e-9, preconditioner=AMG())
+    result = newton_solve!(MonolithicSystem([eqn], [T]), config; newton=Newton(tol=1e-9), preconditioner=AMG())
     @test result.converged
     x = [c.centre[1] for c in mesh_dev.cells]
     x0, x1 = extrema(n.coords[1] for n in mesh_dev.nodes)

@@ -70,5 +70,6 @@ include("boundary_conditions/high_order.jl")
 include("boundary_conditions/affine.jl")
 include("boundary_conditions/graddiv.jl")
 include("boundary_conditions/scalargrad_vectordiv.jl")
+include("boundary_conditions/periodic_coupled.jl")
 
 end

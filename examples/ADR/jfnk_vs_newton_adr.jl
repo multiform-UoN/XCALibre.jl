@@ -174,7 +174,7 @@ L_nl = L_nl → solvers_cfg.C
 
 @info "METHOD 1: Newton-Exact (sparse Jacobian via ForwardDiff)..."
 t_newton = @elapsed result_newton = newton_solve!(L_nl, C_newton, config;
-                                                  tol=tol_nl, verbose=false)
+                                                  newton=Newton(tol=tol_nl))
 
 err_newton = maximum(abs.(C_newton.values .- C_exact))
 @printf("\nNewton-Exact:  %d outer iters,  max|C − C*| = %.2e  (%.3f s)\n",

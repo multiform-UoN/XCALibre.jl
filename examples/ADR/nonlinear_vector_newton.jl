@@ -71,10 +71,9 @@ U_eqn = L_U(U)
 # 6. Monolithic Newton Solve
 # MonolithicSystem will decompose U_eqn into [Ux_eqn, Uy_eqn]
 sys = MonolithicSystem([U_eqn], [U])
-bcs_list = [get_bcs(eqn) for eqn in sys.equations]
 
 @info "Solving via Monolithic Newton..."
-res = newton_solve!(sys, bcs_list, config; tol=1e-9, verbose=true)
+res = newton_solve!(sys, config; newton=Newton(tol=1e-9, verbose=true))
 
 @info "Final U mean: $(mean(U.x.values)), $(mean(U.y.values))"
 @info "Non-Linear Vector Newton Example Completed!"

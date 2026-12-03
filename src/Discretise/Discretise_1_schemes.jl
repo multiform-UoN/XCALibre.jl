@@ -430,20 +430,6 @@ end
     term::Operator{F,P,I,VectorDiv{T,J_COL}}, cells, cID, cIndex, prev, runtime, rho_prev
 ) where {F,P,I,T,J_COL} = (0.0, 0.0)
 
-@inline function scheme!(
-    term::Operator{F,P,I,CoupledSi},
-    nzval_array, cells, faces, nID, ns, cIndex, nIndex, fID, prev, runtime
-    ) where {F,P,I}
-    z = zero(eltype(nzval_array))
-    z, z
-end
-@inline function scheme_source!(
-    term::Operator{F,P,I,CoupledSi}, cells, cID, cIndex, prev, runtime, rho_prev
-) where {F,P,I}
-    ac = term.sign * term.flux[cID] * cells.volume[cID]
-    return ac, zero(ac)
-end
-
 # NONLINEAR IMPLICIT SOURCE. linearize_physics normally replaces this with Si
 # before discretise!. The explicit value is kept for residual and Picard paths.
 @inline function scheme!(

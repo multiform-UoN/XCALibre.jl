@@ -5,10 +5,10 @@ export Model, ScalarEquation, VectorEquation, ModelEquation, ScalarModel, Vector
 export nzval_index
 export spindex, spindex_csc
 # PDE operator layer
-export OperatorTemplate, PDEOperator, ScaledFlux, TimeTerm, CoupledSi, NonLinearSi
+export OperatorTemplate, PDEOperator, ScaledFlux, TimeTerm, NonLinearSi
 export NonlinearMap, NonlinearOperator, NonlinearOperatorTemplate, AffineOperator, map_operator
 export Biharmonic, GradDiv, ScalarGrad, VectorDiv, _get_flux
-export MonolithicSystem, nzadd!, extended_sparse_matrix_connectivity
+export MonolithicSystem, field_rows, nzadd!, extended_sparse_matrix_connectivity
 
 # ABSTRACT TYPES 
 
@@ -60,15 +60,7 @@ Base.getindex(sf::ScaledFlux, i) = sf.flux[i] * sf.scale
 Base.length(sf::ScaledFlux) = length(sf.flux)
 Adapt.@adapt_structure ScaledFlux
 
-# Coupled implicit source (off-diagonal coupling)
-struct CoupledSi end
-function Adapt.adapt_structure(to, itp::CoupledSi)
-    CoupledSi()
-end
-
 # constructors
-
-CoupledSi(flux, phi_source) = OperatorTemplate(flux, 1, CoupledSi(), phi_source)
 
 # operators
 

@@ -1,89 +1,102 @@
-export monolithic_discretise!, monolithic_apply_bcs!
+export monolithic_discretise!, monolithic_apply_bcs!, old_levels
 
-# ---------------------------------------------------------------------------
-# monolithic_discretise!
+# Assembly of a MonolithicSystem: every equation, field and cell in one CSR matrix.
 #
-# Assembles interior-face contributions of a MonolithicSystem into a block-CSR
-# matrix.  Boundary conditions are applied separately via monolithic_apply_bcs!.
+# Each operator carries the field it acts on, which selects the column block, so cross-field terms
+# such as Laplacian(a12, C2) in the equation of C1 need no special operator.
 #
-# Design: each operator term carries the field it acts on.  The column
-# block is determined by that field.  Cross-field terms (e.g.
-# Laplacian(a12, C2) inside equation C1) are automatically routed to the
-# off-diagonal block (i,j) — no special CoupledSi operator is needed.
+# The unknowns of a cell are stored together, field i of cell c in row (c - 1)*n_vars + i. Owned cells
+# come first on a distributed mesh, so owned rows are the leading rows, as PETSc needs.
 #
-# One kernel launch per term and per source, with the same scheme!, scheme_source! and
-# scheme_face_source! as discretise!. A work item is a cell and writes only its own row, so
-# launches need no atomics and the result does not depend on the thread count. The matrix and
-# right-hand side arrays must live on `config.hardware.backend`.
-# ---------------------------------------------------------------------------
-function monolithic_discretise!(sys::MonolithicSystem, A_mono, b_mono::AbstractVector, config)
-    (; equations, phi_list, n_cells, field_to_idx) = sys
+# One kernel launch per term, source and boundary term, using the same scheme!, scheme_source!,
+# scheme_face_source! and boundary functors as discretise!. A work item is a cell and writes only its
+# own row, so launches need no atomics and the result does not depend on the thread count.
+
+# nzval index lookup inside block (i, j), so that boundary conditions address it by cell ids
+struct BlockRowptr{R}
+    rowptr::R
+    n_vars::Int
+    i::Int
+    j::Int
+end
+Adapt.@adapt_structure BlockRowptr
+
+@inline _block_row(r::BlockRowptr, cID) = (cID - 1)*r.n_vars + r.i
+@inline ModelFramework.spindex(r::BlockRowptr, colval, row, col) =
+    spindex(r.rowptr, colval, _block_row(r, row), (col - 1)*r.n_vars + r.j)
+
+# The matrix write keeps its bounds check inside @inbounds kernels: an entry missing from the
+# sparsity pattern has index 0 and must fail instead of corrupting memory.
+@inline _add_nz!(nzval::AbstractArray{F}, index, v) where {F} = (nzval[index] += F(v); nothing)
+
+_operator_type(term::Operator) = term.type
+_operator_type(term) = _operator_type(term.op)
+
+# Fields and Time coefficients (densities) at the start of a step, which outer and Newton iterations
+# must not change: `density[i][t]` belongs to term t of equation i
+_copy_level(f::ScalarField) = ScalarField(copy(f.values), f.mesh)
+_copy_level(f) = f
+old_levels(sys) = (fields=map(_copy_level, sys.phi_list), density=map(sys.equations) do eqn
+    [_operator_type(t) isa Time ? _copy_level(_get_flux(t)) : nothing for t in eqn.model.terms]
+end)
+
+"""
+    monolithic_discretise!(sys, A, b, config; time=nothing, previous=old_levels(sys))
+
+Assemble the cell and interior-face contributions of `sys` into `A` and `b`. The Time terms read their
+old level from `previous`; CrankNicolson also needs `time`.
+"""
+function monolithic_discretise!(
+    sys::MonolithicSystem, A, b::AbstractVector, config; time=nothing, previous=old_levels(sys))
+    (; equations, phi_list, n_vars, n_cells, field_to_idx) = sys
     (; hardware, runtime) = config
     (; backend, workgroup) = hardware
     mesh = phi_list[1].mesh
     (; cells, faces, cell_faces, cell_neighbours, cell_nsign) = mesh
-    nzval, rowptr, colval = _nzval(A_mono), _rowptr(A_mono), _colval(A_mono)
+    nzval, rowptr, colval = _nzval(A), _rowptr(A), _colval(A)
     m = (; face_gDiff=mesh.face_gDiff)
 
     fill!(nzval, zero(eltype(nzval)))
-    fill!(b_mono, zero(eltype(b_mono)))
+    fill!(b, zero(eltype(b)))
 
-    for (i, model_eqn) in enumerate(equations)
-        row_off = (i - 1) * n_cells
-
-        for term in model_eqn.model.terms
-            _check_monolithic_term(term)
-            # Route to the correct column block via the operator's own phi.
-            # Uses objectid(phi.values) as a stable mutable-array-based key.
-            phi_j = _term_phi(term)
-            col_off = (field_to_idx[objectid(phi_j.values)] - 1) * n_cells
-            # prev for this term = the field's current values (for time/explicit schemes)
-            prev = phi_j.values
-            rho_prev = _get_flux(term)
-            isnothing(rho_prev) && (rho_prev = ConstantScalar(one(eltype(prev))))
+    for (i, eqn) in enumerate(equations)
+        for (t, term) in enumerate(eqn.model.terms)
+            phi = _term_phi(term)
+            j = field_to_idx[objectid(phi.values)]
+            rho_prev = something(previous.density[i][t], ConstantScalar(one(eltype(phi.values))))
+            prev = _operator_type(term) isa Time ?
+                time_level!(term, previous.fields[j], rho_prev, time, config) : phi
 
             _sync_gradients!((term,), mesh, config)
             kernel! = _sized(_monolithic_term!, backend, workgroup, n_cells)
             kernel!(_kernel_term(term, m), cells, faces, cell_faces, cell_neighbours, cell_nsign,
-                rowptr, colval, nzval, b_mono, row_off, col_off, prev, runtime,
+                BlockRowptr(rowptr, n_vars, i, j), colval, nzval, b, _kernel_field(prev), runtime,
                 _kernel_field(rho_prev))
         end
 
-        # Explicit source terms (RHS only)
-        for src in model_eqn.model.sources
+        for src in eqn.model.sources
             kernel! = _sized(_monolithic_source!, backend, workgroup, n_cells)
-            kernel!(b_mono, _kernel_field(src.field), src.sign, cells, row_off)
+            kernel!(b, _kernel_field(src.field), src.sign, cells, n_vars, i)
         end
     end
     KernelAbstractions.synchronize(backend)
     return nothing
 end
 
-# Crank-Nicolson keeps old time levels that only `discretise!(...; time)` advances
-_monolithic_type(term::Operator) = term.type
-_monolithic_type(term) = _monolithic_type(term.op)
-_check_monolithic_term(term) = _monolithic_type(term) isa Time{CrankNicolson} && throw(ArgumentError(
-    "CrankNicolson is not supported in a MonolithicSystem; use Time{Euler}"))
-
-# The matrix write keeps its bounds check inside @inbounds kernels: an entry missing from the
-# sparsity pattern has index 0 and must fail instead of corrupting memory.
-@inline _add_nz!(nzval::AbstractArray{F}, index, v) where {F} = (nzval[index] += F(v); nothing)
-
 @kernel function _monolithic_term!(
     term::TERM, cells, faces, cell_faces, cell_neighbours, cell_nsign, rowptr, colval,
-    nzval::AbstractArray{F}, b, row_off, col_off, prev, runtime, rho_prev) where {TERM,F}
+    nzval::AbstractArray{F}, b, prev, runtime, rho_prev) where {TERM,F}
     cID = @index(Global)
 
     @inbounds begin
-        row = row_off + cID
-        cIndex = spindex(rowptr, colval, row, col_off + cID)
+        cIndex = spindex(rowptr, colval, cID, cID)
         ac_sum = zero(F)
         b_sum = zero(F)
         for fi in cells.faces_range[cID]
             fID = cell_faces[fi]
             ns = cell_nsign[fi]
             nID = cell_neighbours[fi]
-            nIndex = spindex(rowptr, colval, row, col_off + nID)
+            nIndex = spindex(rowptr, colval, cID, nID)
 
             ac, an = scheme!(term, nzval, cells, faces, nID, ns, cIndex, nIndex, fID, prev, runtime)
             ac_sum += F(ac)
@@ -96,115 +109,64 @@ _check_monolithic_term(term) = _monolithic_type(term) isa Time{CrankNicolson} &&
 
         ac, b_c = scheme_source!(term, cells, cID, cIndex, prev, runtime, rho_prev)
         _add_nz!(nzval, cIndex, ac_sum + F(ac))
-        b[row] += b_sum + F(b_c)
+        b[_block_row(rowptr, cID)] += b_sum + F(b_c)
     end
 end
 
-@kernel function _monolithic_source!(b::AbstractArray{F}, field, sign, cells, row_off) where {F}
+@kernel function _monolithic_source!(b::AbstractArray{F}, field, sign, cells, n_vars, i) where {F}
     cID = @index(Global)
-    @inbounds b[row_off + cID] += F(sign*field[cID]*cells.volume[cID])
+    @inbounds b[(cID - 1)*n_vars + i] += F(sign*field[cID]*cells.volume[cID])
 end
 
-# ---------------------------------------------------------------------------
-# monolithic_apply_bcs!
-#
-# Applies boundary conditions to the monolithic block-CSR matrix.
-#
-# For each equation i and each term in that equation (targeting column block j):
-# - BCs_j = bcs_list[j] (the BCs of the field phi_j that this term acts on)
-# - BC contributions are routed to block (i, j): diagonal and RHS
-#
-# This is physically correct: each Laplacian(a_ij, phi_j) uses phi_j's own BCs,
-# not the equation's self-field BCs.  Cross-field BC contributions go to the
-# off-diagonal block (i, j) at the diagonal position within that block.
-# ---------------------------------------------------------------------------
-# 4-arg (+ optional time): BCs are read from sub-equations (set at construction time).
-# time::Real annotation disambiguates from the 5-arg backward-compat form below.
+"""
+    monolithic_apply_bcs!(sys, A, b, bcs_list, config; time=0.0)
+
+Add the boundary contributions. A term uses the conditions of the field it acts on,
+`bcs_list[j]`, and contributes to block (i, j).
+"""
 function monolithic_apply_bcs!(
-    sys::MonolithicSystem,
-    A_mono,
-    b_mono::AbstractVector,
-    config,
-    time::Real=0.0
-)
-    bcs_by_eqn = [get_bcs(sys.equations[j]) for j in 1:length(sys.equations)]
-    _monolithic_apply_bcs_impl!(sys, A_mono, b_mono, bcs_by_eqn, config, time)
-end
-
-# 5/6-arg form: use explicitly supplied BCs. This is required by Newton, where
-# the correction equation must use homogeneous BCs even though the nonlinear
-# state equation stores the original BCs.
-function monolithic_apply_bcs!(
-    sys::MonolithicSystem,
-    A_mono,
-    b_mono::AbstractVector,
-    bcs_list,
-    config,
-    time::Real=0.0
-)
-    length(bcs_list) == length(sys.equations) ||
-        throw(ArgumentError("Expected one BC collection per scalar monolithic equation."))
-    _monolithic_apply_bcs_impl!(sys, A_mono, b_mono, bcs_list, config, time)
-end
-
-function _monolithic_apply_bcs_impl!(
-    sys::MonolithicSystem, A_mono, b_mono::AbstractVector, bcs_by_eqn, config, time=0.0
-)
-    (; equations, phi_list, n_cells, field_to_idx) = sys
+    sys::MonolithicSystem, A, b::AbstractVector, bcs_list, config; time=0.0)
+    (; equations, phi_list, n_vars, field_to_idx) = sys
     (; backend, workgroup) = config.hardware
+    length(bcs_list) == length(equations) ||
+        throw(ArgumentError("Expected one BC collection per scalar monolithic equation."))
     mesh = phi_list[1].mesh
     (; faces, cells, boundary_cellsID, boundary_cells, boundary_cell_faces_range,
         boundary_cell_faces) = mesh
-    nzval, rowptr, colval = _nzval(A_mono), _rowptr(A_mono), _colval(A_mono)
+    nzval, rowptr, colval = _nzval(A), _rowptr(A), _colval(A)
     ndrange = length(boundary_cells)
     ndrange == 0 && return nothing
 
-    bcs_tuples = map(BCs -> BCs isa Tuple ? BCs : Tuple(BCs), bcs_by_eqn)
+    bcs_tuples = map(BCs -> BCs isa Tuple ? BCs : Tuple(BCs), bcs_list)
     for BCs in bcs_tuples, BC in BCs
-        _check_monolithic_bc(BC)
         update_user_boundary!(BC, faces, cells, BC.IDs_range, time, config)
     end
 
-    for (i, model_eqn) in enumerate(equations)
-        row_off = (i - 1) * n_cells
-
-        for term in model_eqn.model.terms
-            j = field_to_idx[objectid(_term_phi(term).values)]
-            col_off = (j - 1) * n_cells
-
-            # one work item per boundary cell, as in apply_boundary_conditions!
-            kernel! = _sized(_monolithic_bcs!, backend, workgroup, ndrange)
-            kernel!(_typed_term(term), bcs_tuples[j], faces, cells, boundary_cellsID, boundary_cells,
-                boundary_cell_faces_range, boundary_cell_faces, rowptr, colval, nzval, b_mono,
-                row_off, col_off, time)
-        end
+    for (i, eqn) in enumerate(equations), term in eqn.model.terms
+        j = field_to_idx[objectid(_term_phi(term).values)]
+        # one work item per boundary cell, as in apply_boundary_conditions!
+        kernel! = _sized(_monolithic_bcs!, backend, workgroup, ndrange)
+        kernel!(_typed_term(term), bcs_tuples[j], faces, cells, boundary_cellsID, boundary_cells,
+            boundary_cell_faces_range, boundary_cell_faces, BlockRowptr(rowptr, n_vars, i, j), colval,
+            nzval, b, time)
     end
     KernelAbstractions.synchronize(backend)
     return nothing
 end
 
-# periodic conditions write neighbour entries at scalar (not block) row and column indices
-_check_monolithic_bc(BC) = BC isa AbstractPeriodic && throw(ArgumentError(
-    "$(nameof(typeof(BC))) is not supported in a MonolithicSystem; build the mesh with " *
-    "construct_periodic_topology"))
-
 @kernel function _monolithic_bcs!(
     term, BCs, faces, cells, boundary_cellsID, boundary_cells, boundary_cell_faces_range,
-    boundary_cell_faces, rowptr, colval, nzval, b, row_off, col_off, time)
+    boundary_cell_faces, rowptr, colval, nzval, b, time)
     j = @index(Global)
 
     @inbounds begin
         cellID = boundary_cells[j]
-        row = row_off + cellID
-        # diagonal of block (i, j)
-        zcellID = spindex(rowptr, colval, row, col_off + cellID)
+        zcellID = spindex(rowptr, colval, cellID, cellID)
         for k in boundary_cell_faces_range[j]
-            fID = boundary_cell_faces[k]
-            # cellID is LOCAL (1..n_cells) — needed by Extrapolated to access phi.values[cellID]
-            AP, BP = _monolithic_bc(
-                BCs, term, colval, rowptr, nzval, cellID, zcellID, cells, faces, fID, time)
+            AP, BP = _monolithic_bc(BCs, term, colval, rowptr, nzval, cellID, zcellID, cells, faces,
+                boundary_cell_faces[k], time)
             _add_nz!(nzval, zcellID, AP)
-            b[row] += BP
+            b[_block_row(rowptr, cellID)] += BP
         end
     end
 end

@@ -31,3 +31,13 @@ function MonolithicSystem(eqns, phi_list)
     end
     MonolithicSystem(Vector{ModelEquation}(flat_eqns), flat_phis, length(flat_eqns), n_cells, field_to_idx)
 end
+
+"""
+    field_rows(sys::MonolithicSystem, i)
+
+Rows (and columns) of field `i` in the monolithic matrix. The unknowns of a cell are stored
+together: field `i` of cell `c` is row `(c - 1)*n_vars + i`.
+"""
+field_rows(sys::MonolithicSystem, i::Integer) = field_rows(sys.n_vars, sys.n_cells, i)
+field_rows(n_vars, n_cells, i) = i:n_vars:(n_vars*n_cells)
+field_rows(sys::MonolithicSystem, phi) = field_rows(sys, sys.field_to_idx[objectid(phi.values)])

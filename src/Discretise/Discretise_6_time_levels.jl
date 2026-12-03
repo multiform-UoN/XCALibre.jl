@@ -39,6 +39,8 @@ end
 ModelFramework.time_operator(T::Type{CrankNicolson}, phi) = _cn_operator(crank_nicolson_coefficient(T), phi)
 ModelFramework.time_operator(T::CrankNicolson, phi) = _cn_operator(crank_nicolson_coefficient(T), phi)
 
+ModelFramework.component_type(t::Time{CrankNicolson,<:CNState}, phi) = _cn_operator(t.state.ψ, phi)
+
 # kernels read only 1 + c from a Crank-Nicolson Time term
 _kernel_type(t) = t
 _kernel_type(t::Time{CrankNicolson,<:CNState}) = Time{CrankNicolson,typeof(t.state.factor)}(t.state.factor)

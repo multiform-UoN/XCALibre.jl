@@ -16,7 +16,6 @@ import KrylovPreconditioners as KP
 using LinearAlgebra
 using SparseMatricesCSR
 import Krylov
-using StaticArrays: StaticArray
 
 using XCALibre.Multithread
 using XCALibre.Multithread: _sized
@@ -38,6 +37,8 @@ include("Solve_2_lagged_terms.jl")
 include("AMG/AMG.jl")
 include("Solve_3_preconditioner_table.jl")
 include("Solve_2_monolithic.jl")
+include("Solve_2_monolithic_preconditioners.jl")
 include("Solve_3_nonlinear.jl")
+include("Solve_4_newton.jl")
 
 end

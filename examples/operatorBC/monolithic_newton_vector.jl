@@ -41,7 +41,7 @@ using Test
         boundaries=BCs,
     )
 
-    result = newton_solve!(sys, config; tol=1e-10, verbose=true)
+    result = newton_solve!(sys, config; newton=Newton(tol=1e-10, verbose=true))
     @test result.converged
     @test all(isapprox.(U.x.values, exact[1]; atol=1e-9))
     @test all(isapprox.(U.y.values, exact[2]; atol=1e-9))

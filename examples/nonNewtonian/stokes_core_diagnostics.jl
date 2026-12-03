@@ -27,16 +27,6 @@ function channel_mesh(nx=4, ny=4; length=1.0, height=1.0)
     return XCALibre.UNV2.update_mesh_format(mesh, Int64, Float64)
 end
 
-function csr_to_sparse(A)
-    rows = Vector{Int}(undef, length(A.nzval))
-    for r in 1:(length(A.rowptr) - 1)
-        for nzi in A.rowptr[r]:(A.rowptr[r + 1] - 1)
-            rows[nzi] = r
-        end
-    end
-    return sparse(rows, A.colval, A.nzval, size(A)...)
-end
-
 function matrix_stats(A; tol=1e-9)
     dense = Matrix(A)
     s = svdvals(dense)
@@ -133,17 +123,15 @@ function assemble_sparse(case; pin_pressure=false)
     if pin_pressure
         apply_monolithic_reference!(A_csr, b, case.sys, 3, 0.0, 1)
     end
-    return csr_to_sparse(A_csr), b
+    return get_sparse_matrix(A_csr), b
 end
 
 function operator_blocks(case)
-    n = case.sys.n_cells
     A_csr, b = XCALibre.Solve.assemble_monolithic_system(case.sys, case.bcs, case.config)
-    A = csr_to_sparse(A_csr)
-    Gx = A[1:n, 2n+1:3n]
-    Gy = A[n+1:2n, 2n+1:3n]
-    Bx = A[2n+1:3n, 1:n]
-    By = A[2n+1:3n, n+1:2n]
+    A = get_sparse_matrix(A_csr)
+    u, v, p = (field_rows(case.sys, i) for i in 1:3)
+    Gx, Gy = A[u, p], A[v, p]
+    Bx, By = A[p, u], A[p, v]
     return (; Gx, Gy, Bx, By)
 end
 

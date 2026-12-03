@@ -10,7 +10,7 @@ using Statistics
 # PDE 1: ∂t C1 - D ∇² C1 + k12 C2 = 0
 # PDE 2: ∂t C2 - D ∇² C2 + k21 C1 = 0
 #
-# This script uses the new CoupledSi operator to define cross-dependencies.
+# Cross-dependencies are ordinary operators bound to the other field, e.g. Si(k, C2).
 # In this segregated implementation, it facilitates easier iterative coupling.
 # ==============================================================================
 

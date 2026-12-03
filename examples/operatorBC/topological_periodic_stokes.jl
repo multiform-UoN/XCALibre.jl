@@ -58,13 +58,9 @@ L_p = ((-Laplacian{Linear}(tau_rc_cst) + VectorDiv{Linear,1}(one_cst, u) + Vecto
 sys = MonolithicSystem([L_u(u), L_v(v), L_p(p)], [u, v, p])
 
 A_csr, b_mono = assemble_monolithic_system(sys, (BCs.u, BCs.v, BCs.p), config)
-A = tutorial_sparse_matrix(A_csr)
-
 # Pressure is defined up to a constant in this incompressible periodic example.
-p_row = 2 * length(mesh_dev.cells) + 1
-A[p_row, :] .= 0.0
-A[p_row, p_row] = 1.0
-b_mono[p_row] = 0.0
+apply_monolithic_reference!(A_csr, b_mono, sys, p, 0.0, 1)
+A = get_sparse_matrix(A_csr)
 
 x = A \ b_mono
 update_fields!(sys, x)

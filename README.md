@@ -144,7 +144,7 @@ L = (
 # Bind to any field and solve
 C_eqn = L(C)
 solve_equation!(C_eqn, config)        # linear solve
-newton_solve!(L, C, config; tol=1e-8) # Newton solve — same operator
+newton_solve!(L, C, config; newton=Newton(tol=1e-8)) # Newton solve — same operator
 ```
 
 Boundary conditions and solver settings travel with the operator. No manual `@reset` bookkeeping.
@@ -156,10 +156,10 @@ Nonlinear operators and sources are linearised automatically each Newton iterati
 ```julia
 # Nonlinear reaction k·C² — no manual Jacobian needed
 L = -Laplacian{Linear}(D) + NonLinearSi(NonlinearMap(c -> k*c^2)) == Source(f)
-result = newton_solve!(L → BCs → solvers, C, config; tol=1e-8, maxiter=20, verbose=true)
+result = newton_solve!(L → BCs → solvers, C, config; newton=Newton(step=Backtracking(), verbose=true))
 ```
 
-`homogeneous(L)` automatically zeros Dirichlet values for the correction step, giving a correct Newton BVP for δC without any user intervention.
+`Newton` takes the tolerances and the step rule (`FullStep()`, `Damped(0.5)`, `Backtracking()`); `continuation_solve!(Continuation(...), config) do λ ... end` follows a parameter. The same calls solve a `MonolithicSystem`, on one process or on a distributed mesh.
 
 ### Monolithic Block-Coupled Solvers
 
@@ -167,7 +167,7 @@ Multiple coupled scalar equations are assembled into a single block-sparse syste
 
 ```julia
 sys = MonolithicSystem([u_eqn, v_eqn], [u, v])
-solve_monolithic!(sys, (BCs.u, BCs.v), config)
+solve_monolithic!(sys, config; preconditioner=BlockJacobi(AMG()))
 ```
 
 Used for linear elasticity, Cahn-Hilliard phase field, multi-species transport, and the current incompressible/weakly-compressible viscoelastic prototypes. The practical viscoelastic path uses the conventional $(u,p,\tau)$ split, with pressure retained and $\tau$ treated as extra stress. Rhie-Chow-style pressure stabilisation is available for collocated Stokes/viscoelastic systems; difficult bend Maxwell cases are currently understood as conditioning/preconditioning problems rather than assembly failures.

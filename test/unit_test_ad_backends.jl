@@ -43,12 +43,12 @@ using Statistics
 
     println("\n--- Testing ForwardDiff ---")
     initialise!(phi, 0.5)
-    res_fd = newton_solve!(eqn, config; ad_backend=:forwarddiff, verbose=true)
+    res_fd = newton_solve!(eqn, config; newton=Newton(ad_backend=:forwarddiff, verbose=true))
     @test res_fd.converged
 
     println("\n--- Testing Enzyme ---")
     initialise!(phi, 0.5)
-    res_ez = newton_solve!(eqn, config; ad_backend=:enzyme, verbose=true)
+    res_ez = newton_solve!(eqn, config; newton=Newton(ad_backend=:enzyme, verbose=true))
     @test res_ez.converged
 
     println("\nAD Backends Test Success")

@@ -43,6 +43,7 @@ include("Distribute_6_format.jl")
 include("Distribute_7_io.jl")
 include("Distribute_8_foam.jl")
 include("Distribute_9_repartition.jl")
+include("Distribute_10_monolithic.jl")
 
 __init__() = (Solve._LOG_RANK[] = is_root)
 
