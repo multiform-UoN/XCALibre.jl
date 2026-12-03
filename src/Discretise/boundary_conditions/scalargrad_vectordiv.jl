@@ -72,7 +72,7 @@ end
 end
 
 # Neumann-type conditions: face value = boundary-cell value + delta * normal gradient
-@inline _neumann_gradient(bc::Neumann, coords, time, i) = bc.value
+@inline _neumann_gradient(bc::Neumann, faces, fID, time, i) = bc.value
 
 @inline function (bc::Union{Neumann,NeumannFunction})(
     term::Operator{F,P,S,ScalarGrad{T,I_ROW}},
@@ -80,7 +80,7 @@ end
 ) where {F,P,S,T,I_ROW}
     face = faces[fID]
     coeff = _scalargrad_coeff(term, face, fID, Val(I_ROW))
-    return coeff, -coeff * face.delta * _neumann_gradient(bc, face.centre, time, i)
+    return coeff, -coeff * face.delta * _neumann_gradient(bc, faces, fID, time, i)
 end
 
 @inline function (bc::Union{Neumann,NeumannFunction})(
@@ -89,7 +89,7 @@ end
 ) where {F,P,S,T,J_COL}
     face = faces[fID]
     coeff = _vectordiv_coeff(term, face, fID, Val(J_COL))
-    return coeff, -coeff * face.delta * _neumann_gradient(bc, face.centre, time, i)
+    return coeff, -coeff * face.delta * _neumann_gradient(bc, faces, fID, time, i)
 end
 
 @inline function (bc::Empty)(

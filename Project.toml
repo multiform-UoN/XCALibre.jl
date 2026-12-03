@@ -1,6 +1,6 @@
 name = "XCALibre"
 uuid = "cf91e36b-bd94-493a-8848-32508a10963c"
-version = "0.7.0-DEV"
+version = "0.7.1"
 authors = ["Humberto <h.medina@aerofluids.org>"]
 
 [deps]
@@ -67,7 +67,7 @@ Logging = "1"
 MPI = "0.20"
 Metis = "1.4"
 Optim = "2.0.1"
-PETSc = "0.4.14, 0.5"
+PETSc = "0.4.14, 0.5.3"
 PrecompileTools = "1.2"
 Printf = "1"
 ProgressMeter = "1.10"
