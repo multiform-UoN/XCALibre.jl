@@ -1,9 +1,12 @@
 export →, PDEOperator
 
-const TemplateTerm = Union{OperatorTemplate,NonlinearOperatorTemplate,Time}
+const TemplateProduct = OperatorProduct{<:OperatorTemplate,<:OperatorTemplate}
+const BoundProduct = OperatorProduct{<:Operator,<:Operator}
+const TemplateTerm = Union{OperatorTemplate,NonlinearOperatorTemplate,Time,TemplateProduct}
 
 @inline _negate_template(t::OperatorTemplate) = @set t.sign = -t.sign
 @inline _negate_template(t::NonlinearOperatorTemplate) = @set t.op.sign = -t.op.sign
+@inline _negate_template(t::OperatorProduct) = @set t.outer.sign = -t.outer.sign
 # Pre-bound cross-field Operator: negate sign in-place
 @inline _negate_template(t::Operator) = @set t.sign = -t.sign
 
@@ -60,6 +63,7 @@ Base.:(==)(t::TemplateTerm, s::Vector{<:Src}) = PDEOperator((t,), Tuple(s), (), 
 @inline _scale_template(t::OperatorTemplate, s) = @set t.flux = ScaledFlux(t.flux, s)
 @inline _scale_template(t::NonlinearOperatorTemplate, s) = @set t.op.flux = ScaledFlux(t.op.flux, s)
 @inline _scale_template(t::Operator, s) = @set t.flux = ScaledFlux(t.flux, s)
+@inline _scale_template(t::OperatorProduct, s) = @set t.outer = _scale_template(t.outer, s)
 @inline _scale_source(src::Src, s) = @set src.field = ScaledFlux(src.field, s)
 
 Base.:*(L::PDEOperator, s::Number) = PDEOperator(
@@ -117,6 +121,22 @@ Base.:-(a::Vector{<:AbstractOperator}, b::OperatorTemplate) = begin
     PDEOperator(Tuple(a), (b,), nothing, nothing)
 end
 
+# products bound to a field, in equations built from operators (`Model`)
+const _BoundTerm = Union{Operator,NonlinearOperator,BoundProduct}
+Base.:+(a::_BoundTerm, b::BoundProduct) = [a, b]
+Base.:+(a::BoundProduct, b::Union{Operator,NonlinearOperator}) = [a, b]
+Base.:+(a::Vector{<:AbstractOperator}, b::BoundProduct) = [a..., b]
+Base.:-(a::BoundProduct) = [_negate_template(a)]
+Base.:-(a::_BoundTerm, b::BoundProduct) = [a, _negate_template(b)]
+Base.:-(a::BoundProduct, b::Operator) = [a, _negate_template(b)]
+Base.:-(a::Vector{<:AbstractOperator}, b::BoundProduct) = [a..., _negate_template(b)]
+Base.:(==)(a::BoundProduct, b::Src) = Model{1,1}((a,), (b,))
+Base.:(==)(a::BoundProduct, b::Vector{<:Src}) = Model{1,length(b)}((a,), (b...,))
+
+# conditions of the intermediate field of a product
+(→)(t::OperatorProduct, BCs::Union{Tuple,AbstractVector}) =
+    OperatorProduct(t.outer, t.inner, BCs, isnothing(t.cache) ? nothing : ProductCache())
+
 # Source operations
 
 Base.:+(a::Src, b::Src) = [a, b]
@@ -161,9 +181,9 @@ Base.:(==)(a::Vector{<:AbstractOperator}, b::Vector{<:Src}) = begin
 end
 
 (→)(model::Model{TN,SN,T,S}, BCs::Tuple) where {TN,SN,T,S} = begin
-    phi = model.terms[1].phi # Heuristic: first term determines the field
+    phi = _term_phi(model.terms[1]) # Heuristic: first term determines the field
     if typeof(phi) <: ScalarField
-        ModelEquation(ScalarModel(), model, ScalarEquation(phi, BCs), nothing, nothing, nothing)
+        ModelEquation(ScalarModel(), model, ScalarEquation(phi, BCs, model.terms), nothing, nothing, nothing)
     elseif typeof(phi) <: VectorField
         ModelEquation(VectorModel(), model, VectorEquation(phi, BCs), nothing, nothing, nothing)
     end
@@ -176,10 +196,15 @@ end
 (→)(L::PDEOperator, BCs::Union{Tuple,AbstractVector}) =
     PDEOperator(L.templates, L.sources, BCs, L.setup)
 
+# an equation built before its model gets the wider pattern of the model's products
+_with_products(eqn, terms) = eqn
+_with_products(eqn::ScalarEquation, terms) =
+    any(t -> t isa OperatorProduct, terms) ? ScalarEquation(eqn.phi, eqn.BCs, terms) : eqn
+
 (→)(model::Model{TN,SN,T,S}, eqn::AbstractEquation) where {TN,SN,T,S}= begin
     # To-do: Add runtime check to ensure both sides are consistent (for now document)
     if S.parameters[1].parameters[1] <: AbstractScalarField
-        ModelEquation(ScalarModel(), model, eqn, nothing, nothing, nothing)
+        ModelEquation(ScalarModel(), model, _with_products(eqn, model.terms), nothing, nothing, nothing)
     elseif S.parameters[1].parameters[1] <: AbstractVectorField
         ModelEquation(VectorModel(), model, eqn, nothing, nothing, nothing)
     end
@@ -190,6 +215,7 @@ end
 @inline _bind_template(t, phi) = t(phi)
 # Pre-bound Operator (cross-field coupling): phi is already set — ignore bind-time phi
 @inline _bind_template(t::Operator, phi) = t
+@inline _bind_template(t::BoundProduct, phi) = t
 # Time tag: call constructor to create Operator
 @inline _bind_template(t::Time{T}, phi) where T = Time{T}(phi)
 
@@ -205,7 +231,7 @@ function (L::PDEOperator)(phi::ScalarField)
         L.sources
     )
     # Note: L.BCs might be empty/nothing here if not yet set
-    ModelEquation(ScalarModel(), model, ScalarEquation(phi, L.BCs), nothing, nothing, L.setup)
+    ModelEquation(ScalarModel(), model, ScalarEquation(phi, L.BCs, terms), nothing, nothing, L.setup)
 end
 
 function (L::PDEOperator)(phi::VectorField)

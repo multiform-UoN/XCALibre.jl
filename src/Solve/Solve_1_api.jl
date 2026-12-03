@@ -730,7 +730,7 @@ function solve_equation!(
     ) where {T<:ScalarModel,M,E,S,P}
     phi = get_phi(eqn)
     setup = eqn.setup
-    discretise!(eqn, phi, config; rho_prev=rho_prev)
+    discretise!(eqn, phi, config; rho_prev=rho_prev, time=time)
     apply_boundary_conditions!(eqn, config; time=time)
     if length(eqn.model.terms) == 1 && typeof(eqn.model.terms[1]) <: Laplacian
         make_symmetric!(eqn, config)

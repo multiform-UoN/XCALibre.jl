@@ -34,6 +34,7 @@ function discretise!(
     ) where {T<:VectorModel,M,E,S,P}
     (; hardware, runtime) = config
     (; backend, workgroup) = hardware
+    _check_no_products(eqn.model.terms, "vector equations")
     prev = time_level!(eqn.model.terms[1], prev, rho_prev, time, config)
 
     # Retrieve variabels for defition
@@ -137,6 +138,7 @@ function discretise!(
     kernel!(terms, sources, cells, faces, cell_faces, cell_neighbours, cell_nsign, nzval,
         diag_nz, face_nz, b, _kernel_field(prev), runtime, _kernel_field(rho_prev))
     # # KernelAbstractions.synchronize(backend)
+    _has_products(model.terms) && add_products!(model.terms, eqn, config, time)
 end
 
 # the kernels assign every diagonal and one entry per cell face, which is the whole pattern unless a
@@ -403,6 +405,7 @@ end
 function assemble_matrix!(eqn::ModelEquation{T,M,E,S,P}, config) where {T<:ScalarModel,M,E,S,P}
     (; hardware, runtime) = config
     (; backend, workgroup) = hardware
+    _check_no_products(eqn.model.terms, "split assembly")
     mesh = get_phi(eqn).mesh
     A = _A(eqn)
     nzval = _nzval(A)
@@ -444,6 +447,7 @@ function assemble_rhs!(
     ) where {T<:ScalarModel,M,E,S,P}
     (; hardware, runtime) = config
     (; backend, workgroup) = hardware
+    _check_no_products(eqn.model.terms, "split assembly")
     mesh = get_phi(eqn).mesh
     b = _b(eqn)
     z = zero(eltype(b))
@@ -486,6 +490,7 @@ function explicit_residual!(
     ) where {T<:ScalarModel,M,E,S,P}
     (; hardware, runtime) = config
     (; backend, workgroup) = hardware
+    _check_no_products(eqn.model.terms, "explicit residuals")
     mesh = get_phi(eqn).mesh
     _sync_gradients!(eqn.model.terms, mesh, config)
     terms, sources = _kernel_model(eqn.model, mesh)

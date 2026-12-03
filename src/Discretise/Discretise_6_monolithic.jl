@@ -61,6 +61,7 @@ function monolithic_discretise!(
 
     for (i, eqn) in enumerate(equations)
         for (t, term) in enumerate(eqn.model.terms)
+            term isa OperatorProduct && continue # added with the boundary terms, which it needs
             phi = _term_phi(term)
             j = field_to_idx[objectid(phi.values)]
             rho_prev = something(previous.density[i][t], ConstantScalar(one(eltype(phi.values))))
@@ -144,6 +145,10 @@ function monolithic_apply_bcs!(
 
     for (i, eqn) in enumerate(equations), term in eqn.model.terms
         j = field_to_idx[objectid(_term_phi(term).values)]
+        if term isa OperatorProduct
+            add_product!(term, bcs_tuples[j], A, b, BlockRowptr(rowptr, n_vars, i, j), config; time)
+            continue
+        end
         # one work item per boundary cell, as in apply_boundary_conditions!
         kernel! = _sized(_monolithic_bcs!, backend, workgroup, ndrange)
         kernel!(_typed_term(term), bcs_tuples[j], faces, cells, boundary_cellsID, boundary_cells,

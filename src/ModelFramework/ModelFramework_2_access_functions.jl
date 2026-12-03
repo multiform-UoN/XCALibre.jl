@@ -34,6 +34,7 @@ ZDir() = ZDir(3)
 ## MODEL ACCESSORS
 
 @inline _term_phi(term::Operator) = term.phi
+@inline _term_phi(term::OperatorProduct) = _term_phi(term.inner)
 @inline _term_phi(term) = term.op.phi   # NonlinearOperator and future wrappers
 @inline _term_flux(term::Operator) = term.flux
 @inline _term_flux(term) = term.op.flux

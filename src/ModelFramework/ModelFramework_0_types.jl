@@ -9,6 +9,7 @@ export OperatorTemplate, PDEOperator, ScaledFlux, TimeTerm, NonLinearSi
 export NonlinearMap, NonlinearOperator, NonlinearOperatorTemplate, AffineOperator, map_operator
 export GradDiv, ScalarGrad, VectorDiv, _get_flux
 export MonolithicSystem, field_rows, nzadd!
+export OperatorProduct, Biharmonic, product_pattern
 
 # ABSTRACT TYPES 
 
@@ -130,6 +131,59 @@ Si(flux) = OperatorTemplate(flux, 1, Si())
 Si(flux, phi) = Operator(
     flux, phi, 1, Si()
 )
+
+# OPERATOR PRODUCTS
+
+mutable struct ProductCache
+    inner::Any  # factor equations, built at the first assembly
+    outer::Any
+    BCs::Any    # conditions of φ the inner factor was built with
+end
+ProductCache() = ProductCache(nothing, nothing, nothing)
+
+"""
+    outer * inner
+    (outer * inner) → BCs
+
+Product of two scalar operators acting on one field, e.g. `Laplacian{Linear}(κ) * Laplacian{Linear}(c)`
+for ∇·(κ∇ ∇·(c∇φ)). Both factors are assembled with their own schemes and the term is
+
+    A = A_outer V⁻¹ A_inner,    b = A_outer V⁻¹ b_inner + b_outer,
+
+V the cell volumes, since assembled rows are volume integrals. The matrix couples every cell to the
+neighbours of its neighbours (13 entries per interior row on quadrilaterals); the equation's sparsity
+is widened when it is built. The product is an ordinary term: add Time, Si, sources or other terms.
+
+The inner factor takes the conditions of φ. The outer factor acts on the intermediate field
+(inner result per unit volume, e.g. ∇·(c∇φ)), whose conditions are attached with `→`: a simply
+supported plate is `Biharmonic{Linear}(κ) → BCs.w` with `Dirichlet` 0 on both φ and w. Without `→`
+the intermediate field has zero normal flux. Conditions that constrain ∂ₙφ (clamped walls) do not fit
+this form; solve those as a coupled pair.
+
+Serial and device (KernelAbstractions) assembly; scalar equations and `MonolithicSystem`s.
+"""
+struct OperatorProduct{O,I,B,C} <: AbstractOperator
+    outer::O
+    inner::I
+    BCs::B   # conditions of the intermediate field
+    cache::C # ProductCache once bound to a field
+end
+# kernels never receive the product itself (`_kernel_term`), so device copies keep the factors only
+Adapt.adapt_structure(to, t::OperatorProduct) =
+    OperatorProduct(adapt(to, t.outer), adapt(to, t.inner), t.BCs, t.cache)
+
+Base.:*(outer::OperatorTemplate, inner::OperatorTemplate) = OperatorProduct(outer, inner, (), nothing)
+Base.:*(outer::Operator, inner::Operator) = OperatorProduct(outer, inner, (), ProductCache())
+(t::OperatorProduct{<:OperatorTemplate,<:OperatorTemplate})(phi) =
+    OperatorProduct(t.outer(phi), t.inner(phi), t.BCs, ProductCache())
+
+"""
+    Biharmonic{T}(κ)
+
+∇·(κ∇Δφ) as `Laplacian{T}(κ) * Laplacian{T}(1)`; see [`OperatorProduct`](@ref).
+"""
+struct Biharmonic{T} end
+Biharmonic{T}(flux) where T = Laplacian{T}(flux) * Laplacian{T}(nothing)
 
 # NONLINEAR WRAPPERS
 
@@ -335,8 +389,32 @@ _extend_matrix(BC, mesh, i, j) = begin
     return i, j
 end
 
-# ScalarEquation(mesh::AbstractMesh) = begin
-ScalarEquation(phi::ScalarField, BCs) = begin
+# Operator products couple each cell to the neighbours of its neighbours: the pattern of a product is
+# the product of the patterns of its factors, each the connectivity with the entries its conditions add
+function product_pattern(mesh, BCs_inner, BCs_outer)
+    n = length(mesh.cells)
+    ci, cj, _ = sparse_matrix_connectivity(mesh)
+    factor(BCs) = begin
+        r, c = extend_matrix(mesh, BCs, ci, cj)
+        sparse(Int.(r), Int.(c), ones(length(r)), n, n)
+    end
+    P = factor(BCs_outer)*factor(BCs_inner)
+    r, c, _ = findnz(P)
+    TI = eltype(ci)
+    return TI.(r), TI.(c)
+end
+
+# `terms` widens the pattern for the operator products among them (host mesh)
+extend_products(mesh, BCs, terms, i, j) = begin
+    for t in terms
+        t isa OperatorProduct || continue
+        pr, pc = product_pattern(mesh, BCs, t.BCs)
+        i, j = [i; pr], [j; pc]
+    end
+    return i, j
+end
+
+ScalarEquation(phi::ScalarField, BCs, terms=()) = begin
     mesh = phi.mesh
     nCells = length(mesh.cells)
     Tf = _get_float(mesh)
@@ -345,6 +423,7 @@ ScalarEquation(phi::ScalarField, BCs) = begin
     i, j, v = sparse_matrix_connectivity(mesh_temp)
 
     i, j = extend_matrix(mesh, BCs, i, j)
+    i, j = extend_products(mesh_temp, BCs, terms, i, j)
     _check_index_capacity(eltype(i), length(j) + 1, "the matrix entry count")
     v = zeros(Tf, length(j))
     backend = _get_backend(mesh)

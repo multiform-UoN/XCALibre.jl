@@ -41,13 +41,19 @@ function MonolithicEquation(sys::MonolithicSystem, bcs_list)
     mesh = phi_list[1].mesh
     backend, TF = _get_backend(mesh), _get_float(mesh)
     N = n_vars*n_cells
-    ci, cj, _ = ModelFramework.sparse_matrix_connectivity(adapt(CPU(), mesh))
+    host = adapt(CPU(), mesh)
+    ci, cj, _ = ModelFramework.sparse_matrix_connectivity(host)
     active = _monolithic_block_pattern(sys)
     I_idx, J_idx = Int[], Int[]
     for j in 1:n_vars
-        rows, cols = ModelFramework.extend_matrix(mesh, bcs_list[j], ci, cj)
+        frows, fcols = ModelFramework.extend_matrix(mesh, bcs_list[j], ci, cj)
         for i in 1:n_vars
             active[i, j] || continue
+            # operator products of equation i acting on field j widen the block
+            products = filter(sys.equations[i].model.terms) do t
+                t isa OperatorProduct && sys.field_to_idx[objectid(_term_phi(t).values)] == j
+            end
+            rows, cols = ModelFramework.extend_products(host, bcs_list[j], products, frows, fcols)
             append!(I_idx, (Int.(rows) .- 1) .* n_vars .+ i)
             append!(J_idx, (Int.(cols) .- 1) .* n_vars .+ j)
         end
