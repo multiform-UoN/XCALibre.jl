@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   test:
-    # full matrix on the upstream repository only; forks run fork-CI.yml
+    # runs on the upstream repository only, not on forks
     if: github.event.action != 'closed' && github.repository == 'mberto79/XCALibre.jl'
     name: Julia ${{ matrix.version }} - ${{ matrix.tier }} - ${{ matrix.os }} - ${{ matrix.arch }} - ${{ github.event_name }}
     runs-on: ${{ matrix.os }}
